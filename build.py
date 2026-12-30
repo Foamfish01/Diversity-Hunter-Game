@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse, concurrent.futures as cf, hashlib, json, os, shutil, subprocess, time, zipfile
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT/'versions.json').read_bytes())
@@ -18,9 +18,13 @@ def fetch(info, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and hashlib.sha1(path.read_bytes()).hexdigest() == info['sha1']:
         return path
+    print("Fetching", info["url"], flush=True)
+    request = Request(info["url"], headers={
+        "User-Agent": f"DiversityHunterGame/{VERSION} (+https://github.com/Foamfish01/Diversity-Hunter-Game)"
+    })
     for attempt in range(3):
         try:
-            with urlopen(info['url'], timeout=180) as response:
+            with urlopen(request, timeout=180) as response:
                 blob = response.read()
             if hashlib.sha1(blob).hexdigest() != info['sha1']:
                 raise ValueError('Checksum mismatch: '+info['url'])
