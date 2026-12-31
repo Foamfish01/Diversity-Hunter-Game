@@ -1,0 +1,4 @@
+Polaris Manhunt 的 HUD 使用小米 MiSans 字体。
+MiSans is used in the Polaris Manhunt interface.
+字体版权归小米科技有限责任公司所有。字体随软件使用，请勿单独分发。
+https://hyperos.mi.com/font/zh/download/

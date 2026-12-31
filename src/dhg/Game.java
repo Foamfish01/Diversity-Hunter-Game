@@ -4,6 +4,8 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ChatType;
+import net.minecraft.network.chat.PlayerChatMessage;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.*;
 import net.minecraft.server.permissions.Permissions;
@@ -21,14 +23,18 @@ public final class Game {
     }
     final MinecraftServer server;
     final Match match = new Match();
+    final NameColors names = new NameColors();
     final Storage storage;
     final Tracker tracker = new Tracker(this);
     final Panel panel = new Panel(this);
-    private final ServerBossEvent bar = new ServerBossEvent(UUID.randomUUID(), Component.empty(),
+    public static final UUID MATCH_BAR = UUID.fromString("077ad2fc-5ea4-421b-8d21-6072a39c445d");
+    private final ServerBossEvent bar = new ServerBossEvent(MATCH_BAR, Component.empty(),
         BossEvent.BossBarColor.GREEN, BossEvent.BossBarOverlay.PROGRESS);
     private final Map<UUID,ServerPlayer> online = new HashMap<>();
     private final Map<UUID,Level> dimensions = new HashMap<>();
     private final Set<UUID> respawn = new HashSet<>();
+    private final Set<UUID> pendingSpectators = new HashSet<>();
+    private final Set<UUID> concealed = new HashSet<>();
     private long tick;
     private int restart = -1;
     private String result = "";
@@ -44,8 +50,43 @@ public final class Game {
     int present(Match.Team team) {
         return (int)players().stream().filter(p -> match.selected(p.getUUID()) && match.team(p.getUUID()) == team).count();
     }
+    public ChatType.Bound teamMessage(ServerPlayer sender,ServerPlayer recipient,ChatType.Bound original) {
+        if (!match.rules().teamChat()) return original;
+        if (server.getPlayerList().getPlayer(sender.getUUID()) != sender) return null;
+        var team=match.channel(sender.getUUID());
+        if (team==null) return original;
+        if (!match.receivesChat(sender.getUUID(),recipient.getUUID())) return null;
+        var label=Component.literal(team.title).withColor(team==HUNTER?0xff5555:team==RUNNER?0x579cff:0xffffff);
+        return ChatType.bind(ChatType.TEAM_MSG_COMMAND_INCOMING,sender).withTargetName(label);
+    }
+    public static void broadcastAll(ServerPlayer sender,PlayerChatMessage message) {
+        var players=sender.level().getServer().getPlayerList();
+        if(players.getPlayer(sender.getUUID())!=sender)return;
+        var label=Component.literal("全体 · ").withColor(0xffce67).append(sender.getDisplayName());
+        players.broadcastChatMessage(message,sender,ChatType.bind(ChatType.SAY_COMMAND,sender.registryAccess(),label));
+    }
+    void syncVoice() {
+        var bridge=TeamVoice.active;
+        if(bridge==null)return;
+        Map<UUID,Match.Team> next=new HashMap<>();
+        if(match.rules().teamVoice())for(var player:players()){
+            UUID id=player.getUUID();
+            var channel=match.channel(id);
+            if(channel!=null)next.put(id,channel);
+        }
+        bridge.sync(next);
+    }
+    void channelNotice(ServerPlayer player) {
+        var team=match.channel(player.getUUID());
+        boolean local=team!=null && match.rules().teamChat();
+        String label=local ? team.title+"频道  ·  /polaris all <消息> 发给全服" : "文字频道  ·  全服";
+        player.sendSystemMessage(Component.literal(label).withColor(0x79dfd2));
+        var bridge=TeamVoice.active;
+        if(team!=null && match.rules().teamVoice() && bridge!=null && !bridge.groupsEnabled())
+            player.sendSystemMessage(Component.literal("语音服已禁用分组，队内语音暂停").withColor(0xffad68));
+    }
     private void say(String text) {
-        server.getPlayerList().broadcastSystemMessage(Component.literal("猎人游戏  ·  " + text).withColor(0x73F1D2), false);
+        server.getPlayerList().broadcastSystemMessage(Component.literal(Brand.NAME + "  ·  " + text).withColor(0x73F1D2), false);
     }
     String status() {
         if (restart >= 0) return "换图重启中  " + (restart/20+1) + " 秒";
@@ -83,9 +124,11 @@ public final class Game {
         for (var p : players()) storage.modes.putIfAbsent(p.getUUID(), p.gameMode());
         try { storage.saveModes(); }
         catch (IllegalStateException e) { match.finish(); throw e; }
+        syncVoice();
         panel.invalidate();
         dimensions.clear();
         respawn.clear();
+        pendingSpectators.clear();
         for (var p : players()) {
             dimensions.put(p.getUUID(), p.level());
             applyMode(p);
@@ -111,8 +154,11 @@ public final class Game {
         };
         result += "   " + time();
         match.finish();
+        names.sync(this);
+        syncVoice();
         panel.invalidate();
         respawn.clear();
+        pendingSpectators.clear();
         dimensions.clear();
         tracker.clear();
         bar.removeAllPlayers();
@@ -129,8 +175,15 @@ public final class Game {
         UUID id = p.getUUID();
         if (!match.running() || match.team(id) == WATCH) return;
         var end = match.death(id);
-        if (match.team(id) == WATCH) say(p.getPlainTextName() + " 已出局");
-        else respawn.add(id);
+        if (match.eliminated(id)) {
+            respawn.remove(id);
+            if (end == null) {
+                pendingSpectators.add(id);
+                syncVoice();
+                names.sync(this);
+            }
+            say(p.getPlainTextName() + " 已出局");
+        } else respawn.add(id);
         finish(end);
     }
     public void portal(ServerPlayer p) {
@@ -141,16 +194,18 @@ public final class Game {
         var dim = p.level().dimension();
         int before = match.reached();
         var outcome = match.travel(p.getUUID(), portal, dim == Level.NETHER, dim == Level.END);
-        if (match.reached() > before) say(p.getPlainTextName() + " 已达标  " + match.reached() + "/" + match.rules().required());
+        if (match.reached() > before) say(p.getPlainTextName() + " 已达标  " + match.reached() + "/" + match.threshold());
         finish(outcome);
     }
     public void dragon(Level level) {
         if (!match.running() || level.dimension() != Level.END) return;
-        finish(match.dragon(players().stream().anyMatch(p -> p.level() == level && p.isAlive() && match.team(p.getUUID()) == RUNNER)));
+        finish(match.dragon(players().stream().filter(p -> p.level() == level && p.isAlive() && match.team(p.getUUID()) == RUNNER).count()));
     }
     private void updateBar() {
         var rules = match.rules();
-        String count = match.goal() == Match.Goal.DRAGON ? "" : " " + match.reached() + "/" + rules.required();
+        long progress = match.goal() == Match.Goal.DRAGON ? players().stream().filter(p -> p.isAlive()
+            && p.level().dimension()==Level.END && match.team(p.getUUID())==RUNNER).count() : match.reached();
+        String count = " " + progress + "/" + match.threshold();
         String limit = rules.minutes() == 0 ? "" : "/" + rules.minutes() + "分";
         bar.setName(Component.literal(time() + limit + "   " + match.goal().title + count + "   猎 " +
             match.count(HUNTER) + " · 逃 " + match.count(RUNNER)));
@@ -159,9 +214,9 @@ public final class Game {
     private void joined(ServerPlayer p, ServerPlayer old) {
         var id = p.getUUID();
         if (old != null) bar.removePlayer(old);
+        if ((old==null || old.connection!=p.connection) && match.channel(id)!=null) channelNotice(p);
         if (!match.running()) {
             if (storage.modes.containsKey(id)) { restore(p); storage.saveModes(); }
-            p.sendSystemMessage(Component.literal("猎人游戏   /dhg 打开对话框   ·   安装客户端模组后按 H 打开 HUD").withColor(0x76E7CF));
             return;
         }
         if (storage.modes.putIfAbsent(id, p.gameMode()) == null) storage.saveModes();
@@ -177,7 +232,30 @@ public final class Game {
             if (storage.requestRestart()) server.halt(false);
             else { restart = -1; say("未确认比赛地图归属，已取消换图"); }
         }
-        if (!match.running() && tick % 10 != 0) return;
+        // Complete vanilla death processing first. The respawn replaces the player in the
+        // online list, so it must happen before iterating it. joined() applies spectator mode.
+        if (!pendingSpectators.isEmpty()) {
+            var pending = Set.copyOf(pendingSpectators);
+            pendingSpectators.clear();
+            for (UUID id : pending) {
+                var dead = server.getPlayerList().getPlayer(id);
+                if (dead == null || !match.running() || !match.eliminated(id) || !dead.isDeadOrDying()) continue;
+                dead.connection.handleClientCommand(new net.minecraft.network.protocol.game.ServerboundClientCommandPacket(
+                        net.minecraft.network.protocol.game.ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+            }
+        }
+        // Keep the normal refresh cadence for movement. A new concealment must clear
+        // every viewer's previous coordinates and lodestone lock on this same tick.
+        boolean changed = concealed.removeIf(id -> server.getPlayerList().getPlayer(id) == null);
+        for (var player : players()) {
+            UUID id = player.getUUID();
+            changed |= Visibility.hidden(player) ? concealed.add(id) : concealed.remove(id);
+        }
+        if (tick % 5 == 0 || players().size() != online.size()) syncVoice();
+        if (!match.running() && tick % 10 != 0) {
+            if (changed || tick % 5 == 0) names.sync(this);
+            return;
+        }
         online.entrySet().removeIf(e -> {
             if (server.getPlayerList().getPlayer(e.getKey()) != null) return false;
             bar.removePlayer(e.getValue());
@@ -194,11 +272,13 @@ public final class Game {
             }
             if (!match.running() || !p.isAlive()) continue;
             if (dimensions.get(id) != p.level()) travel(p, false);
-            if (match.running() && tick % 10 == 0) {
-                if (match.team(id) == WATCH && !p.isSpectator()) applyMode(p);
-                tracker.update(p);
-            }
+            if (match.running() && (changed || tick % 10 == 0) && match.team(id) == WATCH && !p.isSpectator())
+                applyMode(p);
         }
+        // Resolve respawns and dimension changes before sampling. A lock click can also request an early frame.
+        boolean items = match.running() && (changed || tick % 10 == 0 || tracker.needsRefresh());
+        if (items || changed || tick % 5 == 0) names.sync(this);
+        if (items) tracker.refresh(names.feed);
         if (match.running()) {
             finish(match.advance(online.keySet()));
             if (match.running() && tick % 20 == 0) updateBar();

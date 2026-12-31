@@ -30,6 +30,7 @@ record Kit(String items, String effects) {
         if (tokens.length > limit || raw.length() > 400) throw new IllegalArgumentException("最多 " + limit + " 项，限 400 字");
         List<String[]> result = new ArrayList<>();
         for (String token : tokens) {
+            if (token.isBlank()) continue; // Preserve empty editor slots without granting an item.
             var parts = token.trim().replace('×','*').split("\\*", -1);
             if (parts.length > fields || parts[0].isBlank()) throw new IllegalArgumentException("请按示例填写，用逗号分隔");
             result.add(parts);
@@ -54,7 +55,7 @@ record Kit(String items, String effects) {
             var effect = BuiltInRegistries.MOB_EFFECT.get(id(e[0]))
                 .orElseThrow(() -> new IllegalArgumentException("未知效果 " + e[0]));
             int level = e.length >= 2 ? number(e[1], 255) : 1;
-            int duration = e.length == 3 ? number(e[2], 86400) : 60;
+            int duration = e.length == 3 ? number(e[2], 432000) : 60;
             result.add(new MobEffectInstance(effect, duration * 20, level - 1));
         }
         return result;

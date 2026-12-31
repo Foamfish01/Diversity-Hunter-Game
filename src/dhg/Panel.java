@@ -3,7 +3,6 @@ package dhg;
 import java.util.*;
 import java.util.function.Consumer;
 import net.minecraft.core.Holder;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -75,20 +74,20 @@ final class Panel {
     }
 
     void home(ServerPlayer p, boolean hud, String notice) {
-        Page ui = new Page(p, hud, "Diversity  /  猎人游戏");
+        Page ui = new Page(p, hud, Brand.NAME);
         var m = game.match;
         var id = p.getUUID();
         var t = m.team(id);
         var name = m.selected(id) || m.running() ? t.title : "未选队";
         String lives = m.running() && t != WATCH ? (m.lives(id) == -1 ? " · 无限生命" : " · 剩余 " + m.lives(id) + " 命") : "";
         ui.line(game.status() + "    /    " + name + lives, JADE);
-        ui.line("目标   " + m.goal().title + (m.goal() == Match.Goal.DRAGON ? "" : "   ·   " + m.rules().required() + " 人达成"), WHITE);
+        ui.line("目标   " + m.goal().title + "   ·   " + m.rules().requirement() + "达成", WHITE);
         if (notice != null && !notice.isBlank()) ui.line(notice, GOLD);
         if (!m.running()) {
             for (var team : Match.Team.values()) {
                 var label = (m.selected(id) && team == t ? "✓ " : "") + team.title + "  " + game.present(team);
                 ui.link(label, team == HUNTER ? CORAL : team == RUNNER ? JADE : WHITE,
-                    () -> { m.join(id, team); home(p, hud, "已选择" + team.title); });
+                    () -> { m.toggle(id, team); game.syncVoice(); game.channelNotice(p); game.names.sync(game); home(p, hud, ""); });
             }
             ui.link("在线名单", WHITE, () -> roster(p, hud, 0));
             ui.op("胜利目标", GOLD, () -> goals(p, hud));
@@ -116,7 +115,7 @@ final class Panel {
             var m = game.match;
             var t = m.team(q.getUUID());
             String role = m.running() || m.selected(q.getUUID()) ? t.title : "未选队";
-            ui.line(role + "    " + q.getPlainTextName(), t == HUNTER ? CORAL : t == RUNNER ? JADE : WHITE);
+            ui.line(role + "    " + q.getPlainTextName(), t == HUNTER ? 0xFF5555 : t == RUNNER ? 0x5585FF : WHITE);
         }
         if (page > 0) ui.link("上一页", WHITE, () -> roster(p, hud, index-1));
         if (page < last) ui.link("下一页", WHITE, () -> roster(p, hud, index+1));
@@ -126,11 +125,10 @@ final class Panel {
     private void confirm(ServerPlayer p, boolean hud, boolean start) {
         var ui = new Page(p, hud, start ? "确认开局" : "结束比赛");
         if (start) {
-            ui.line("猎人 " + game.present(HUNTER) + "   /   逃生者 " + game.present(RUNNER) + "   /   " + game.match.goal().title, JADE);
-            ui.line("未选队者将观战。保留原背包，发放初始装备。", WHITE);
-            ui.line("本局规则将锁定，结束比赛后可以修改。", GOLD);
+            ui.line("猎人 " + game.present(HUNTER) + "   /   逃生者 " + game.present(RUNNER) + "   /   " + game.match.goal().title + " · " + game.match.rules().requirement(), JADE);
+            ui.line("未选队者观战，保留原背包。", WHITE);
             if (game.storage.rotate && game.storage.managed()) ui.line("自然结算后将永久删除本局地图并重启。", CORAL);
-        } else ui.line("结束后返回大厅。不会判胜或删除地图。", GOLD);
+        } else ui.line("不判胜负，保留地图。", GOLD);
         ui.back();
         ui.op(start ? "确认开始" : "确认结束", start ? JADE : CORAL, () -> {
             if (start) game.start(); else game.finish(Match.Result.CANCELLED);
@@ -139,19 +137,33 @@ final class Panel {
     }
     private void save(ServerPlayer p, boolean hud, Match.Goal goal, Kit h, Kit r, boolean rotate, Rules rules) {
         game.storage.configure(game.match, goal, h, r, rotate, rules);
-        home(p, hud, "设置已保存");
+        home(p, hud, "");
     }
     private void goals(ServerPlayer p, boolean hud) {
-        var s = game.storage;
-        var ui = new Page(p, hud, "胜利目标");
-        ui.line("末影龙死亡时，末地须有存活的逃生者。", WHITE);
-        ui.line("其他目标按不同逃生者累计，人数可在规则中设置。", GOLD);
-        for (var goal : Match.Goal.values()) {
-            boolean selected = goal == game.match.goal();
-            ui.op((selected ? "✓ " : "") + goal.title, selected ? JADE : WHITE,
-                () -> save(p, hud, goal, s.hunters, s.runners, s.rotate, game.match.rules()));
+        goals(p,hud,game.match.goal(),game.match.rules().quota(),"");
+    }
+    private void goals(ServerPlayer p,boolean hud,Match.Goal selected,String draft,String error) {
+        var ui=new Page(p,hud,"胜利目标");
+        if(!hud && selected==Match.Goal.DRAGON)ui.line("击杀时在末地存活的逃生者",WHITE);
+        if(!error.isBlank())ui.line(error,CORAL);
+        ui.input("quota","逃生者达标人数或百分比",draft,5);
+        for(var goal:Match.Goal.values()){
+            ui.option((selected==goal?"✓ ":"")+goal.title,selected==goal?JADE:WHITE,true,
+                data->goals(p,hud,goal,data.getStringOr("quota",draft),""));
         }
         ui.back();
+        ui.option("保存目标",JADE,true,data->{
+            var s=game.storage;
+            String input=data.getStringOr("quota",draft);
+            Match.Goal goal=selected;
+            if(hud && data.contains("goal")){
+                int index=num(data,"goal");
+                if(index<0 || index>=Match.Goal.values().length)throw new IllegalArgumentException("目标无效");
+                goal=Match.Goal.values()[index];
+            }
+            try {save(p,hud,goal,s.hunters,s.runners,s.rotate,game.match.rules().withQuota(input));}
+            catch(IllegalArgumentException e){goals(p,hud,goal,draft,e.getMessage());}
+        });
         ui.open();
     }
     private void rules(ServerPlayer p, boolean hud) {
@@ -160,22 +172,37 @@ final class Panel {
         ui.line("生命   猎人 " + lives(r.hunterLives()) + "    /    逃生者 " + lives(r.runnerLives()), WHITE);
         ui.line("掉线宽限 " + r.grace() + " 秒    /    " + (r.minutes() == 0 ? "不限时" : r.minutes() + " 分钟，超时猎人胜"), WHITE);
         ui.line(r.tracking().title + "    /    附近范围 " + r.radius() + " 格", JADE);
-        ui.line("重生补给 " + (r.gearOnRespawn() ? "开" : "关") + "    /    非屠龙目标需 " + r.required() + " 人", GOLD);
+        ui.line("重生补给 " + (r.gearOnRespawn() ? "开" : "关") + "    /    " + r.requirement(), GOLD);
+        ui.line("队内文字 "+(r.teamChat()?"开":"关")+"   /   队内语音 "+(r.teamVoice()?"开":"关"),WHITE);
         if (!game.match.running()) {
             ui.op("生命与重连", WHITE, () -> fields(p, hud, true));
             ui.op("时限与人数", WHITE, () -> fields(p, hud, false));
             ui.op("切换追踪阵营", JADE, () -> toggle(p, hud, true));
             ui.op("切换重生补给", GOLD, () -> toggle(p, hud, false));
+            ui.op("切换队内文字", JADE, () -> channels(p,hud,true));
+            ui.op("切换队内语音", JADE, () -> channels(p,hud,false));
         }
         ui.back();
         ui.open();
     }
     private static String lives(int n) { return n == 0 ? "无限" : String.valueOf(n); }
+    private void channels(ServerPlayer p,boolean hud,boolean text) {
+        var r=game.match.rules();
+        var next=text?r.withChannels(!r.teamChat(),r.teamVoice()):r.withChannels(r.teamChat(),!r.teamVoice());
+        var s=game.storage;
+        s.configure(game.match,game.match.goal(),s.hunters,s.runners,s.rotate,next);
+        game.syncVoice();
+        for(var viewer:game.players()){
+            if(text)game.channelNotice(viewer);
+            else viewer.sendSystemMessage(Component.literal(next.teamVoice()?"已启用队内语音 · 需要 Simple Voice Chat":"队内语音已关闭 · 恢复常规语音").withColor(JADE));
+        }
+        rules(p,hud);
+    }
     private void toggle(ServerPlayer p, boolean hud, boolean tracking) {
         var r = game.match.rules();
         var values = Rules.Tracking.values();
         var next = new Rules(r.hunterLives(), r.runnerLives(), r.grace(), r.required(), r.minutes(), r.radius(), r.restartSeconds(),
-            tracking ? values[(r.tracking().ordinal()+1) % values.length] : r.tracking(), tracking ? r.gearOnRespawn() : !r.gearOnRespawn());
+            tracking ? values[(r.tracking().ordinal()+1) % values.length] : r.tracking(), tracking ? r.gearOnRespawn() : !r.gearOnRespawn(),r.percent(),r.teamChat(),r.teamVoice());
         var s = game.storage;
         s.configure(game.match, game.match.goal(), s.hunters, s.runners, s.rotate, next);
         rules(p, hud);
@@ -189,16 +216,16 @@ final class Panel {
             ui.input("b", "逃生者生命", "" + r.runnerLives(), 3);
             ui.input("c", "掉线宽限（秒）", "" + r.grace(), 4);
         } else {
-            ui.line("时限 0 表示不限时。屠龙目标不计达标人数。", GOLD);
+            ui.line("时限 0 表示不限时。", GOLD);
             ui.input("a", "比赛时限（分钟）", "" + r.minutes(), 4);
-            ui.input("b", "达标人数", "" + r.required(), 4);
+            ui.input("b", r.percent()?"达标比例（%）":"达标人数", "" + r.required(), 4);
             ui.input("c", "附近提示范围（格）", "" + r.radius(), 4);
         }
         ui.link("返回规则", WHITE, () -> rules(p, hud));
         ui.option("保存规则", JADE, true, data -> {
             int a = num(data, "a"), b = num(data, "b"), c = num(data, "c");
             Rules next = new Rules(lives ? a : r.hunterLives(), lives ? b : r.runnerLives(), lives ? c : r.grace(),
-                lives ? r.required() : b, lives ? r.minutes() : a, lives ? r.radius() : c, r.restartSeconds(), r.tracking(), r.gearOnRespawn());
+                lives ? r.required() : b, lives ? r.minutes() : a, lives ? r.radius() : c, r.restartSeconds(), r.tracking(), r.gearOnRespawn(),r.percent(),r.teamChat(),r.teamVoice());
             var s = game.storage;
             save(p, hud, game.match.goal(), s.hunters, s.runners, s.rotate, next);
         });
@@ -215,20 +242,13 @@ final class Panel {
     }
     private void kit(ServerPlayer p, boolean hud, boolean hunters, Kit draft, String error) {
         var ui = new Page(p, hud, (hunters ? "猎人" : "逃生者") + "  /  开局配置");
-        ui.line("物品*数量   例  bread*8,stone_sword*1", WHITE);
-        ui.line("效果*等级*秒   例  speed*1*30,haste*2*60", WHITE);
+        if(!hud){
+            ui.line("物品*数量   例  bread*8,stone_sword*1", WHITE);
+            ui.line("效果*等级*秒   例  speed*1*30,haste*2*60", WHITE);
+        }
         if (!error.isBlank()) ui.line(error, CORAL);
         ui.input("items", "初始物品", draft.items(), 400);
         ui.input("effects", "状态效果", draft.effects(), 400);
-        ui.option("追加手持物品", GOLD, true, data -> {
-            var k = form(data);
-            var stack = p.getMainHandItem();
-            if (stack.isEmpty()) { kit(p, hud, hunters, k, "请先在主手拿一个物品"); return; }
-            String items = k.items() + (k.items().isBlank() ? "" : ",") + BuiltInRegistries.ITEM.getKey(stack.getItem()) + "*" + stack.getCount();
-            if (items.length() > 400) kit(p, hud, hunters, k, "物品栏已满");
-            else kit(p, hud, hunters, new Kit(items, k.effects()), "");
-        });
-        ui.op("恢复默认", WHITE, () -> kit(p, hud, hunters, hunters ? Kit.HUNTER : Kit.RUNNER, ""));
         ui.option("常用物品", JADE, true, data -> choices(p, hud, hunters, form(data), false));
         ui.option("常用效果", JADE, true, data -> choices(p, hud, hunters, form(data), true));
         ui.back();
@@ -242,7 +262,6 @@ final class Panel {
     }
     private void choices(ServerPlayer p, boolean hud, boolean hunters, Kit draft, boolean effect) {
         var ui = new Page(p, hud, effect ? "添加效果" : "添加物品");
-        ui.line("点击追加到配置，返回后可调整数值并保存。", JADE);
         String[][] choices = effect ? new String[][] {
             {"速度 I · 30 秒","speed*1*30"}, {"急迫 I · 60 秒","haste*1*60"},
             {"跳跃 II · 60 秒","jump_boost*2*60"}, {"夜视 · 5 分钟","night_vision*1*300"},
@@ -262,13 +281,11 @@ final class Panel {
             catch (IllegalArgumentException e) { kit(p, hud, hunters, draft, e.getMessage()); }
         });
         ui.op("返回编辑", WHITE, () -> kit(p, hud, hunters, draft, ""));
-        ui.op("清空此栏", CORAL, () -> kit(p, hud, hunters,
-            effect ? new Kit(draft.items(), "") : new Kit("", draft.effects()), ""));
         ui.open();
     }
     private static Rules delay(Rules r, int value) {
         return new Rules(r.hunterLives(), r.runnerLives(), r.grace(), r.required(), r.minutes(),
-            r.radius(), value, r.tracking(), r.gearOnRespawn());
+            r.radius(), value, r.tracking(), r.gearOnRespawn(),r.percent(),r.teamChat(),r.teamVoice());
     }
     private void rotate(ServerPlayer p, boolean hud) {
         var s = game.storage;
@@ -299,7 +316,6 @@ final class Panel {
         var ui = new Page(p, hud, "追踪目标  " + (page+1) + " / " + (last+1));
         int radius = game.match.rules().radius();
         ui.line("同维度 " + list.size() + " 人    /    " + radius + " 格内 " + list.stream().filter(q -> p.distanceTo(q) <= radius).count() + " 人", JADE);
-        ui.line("点击锁定，目标离开维度时自动追踪最近对手。", WHITE);
         for (var q : list.subList(page*6, Math.min(page*6+6, list.size()))) {
             int dist = Math.round(p.distanceTo(q));
             ui.link(q.getPlainTextName() + "  " + dist + "格", dist <= radius ? GOLD : WHITE,

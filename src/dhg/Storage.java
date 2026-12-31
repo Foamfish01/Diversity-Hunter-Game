@@ -29,10 +29,10 @@ final class Storage {
             hunters = h;
             runners = r;
             rotate = Boolean.parseBoolean(p.getProperty("rotate", "false"));
-        } catch (Exception e) { System.err.println("[DHG] Invalid settings, using defaults: " + e); }
+        } catch (Exception e) { System.err.println(Brand.LOG + "Invalid settings, using defaults: " + e); }
         try {
             read(recovery).forEach((id, mode) -> modes.put(UUID.fromString(id.toString()), GameType.valueOf(mode.toString())));
-        } catch (Exception e) { System.err.println("[DHG] Cannot read recovery file: " + e); }
+        } catch (Exception e) { System.err.println(Brand.LOG + "Cannot read recovery file: " + e); }
     }
 
     private static Kit kit(Properties p, String key, Kit def) {
@@ -47,10 +47,10 @@ final class Storage {
         try {
             Files.createDirectories(file.getParent());
             var temp = Files.createTempFile(file.getParent(), ".dhg", ".tmp");
-            try (var out = Files.newBufferedWriter(temp)) { p.store(out, "Diversity Hunter Game"); }
+            try (var out = Files.newBufferedWriter(temp)) { p.store(out, Brand.NAME); }
             Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            System.err.println("[DHG] Cannot write " + file + " " + e);
+            System.err.println(Brand.LOG + "Cannot write " + file + " " + e);
             throw new IllegalStateException("保存失败，请检查服务器目录权限");
         }
     }
@@ -86,6 +86,6 @@ final class Storage {
         try {
             Files.writeString(world.resolve(".dhg-complete"), TOKEN, StandardOpenOption.CREATE_NEW);
             return true;
-        } catch (IOException e) { System.err.println("[DHG] Restart cancelled " + e); return false; }
+        } catch (IOException e) { System.err.println(Brand.LOG + "Restart cancelled " + e); return false; }
     }
 }

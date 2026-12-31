@@ -36,16 +36,41 @@ abstract class CommandHook {
     private void dhg$register(CallbackInfo ci) {
         var dispatcher = ((Commands)(Object)this).getDispatcher();
     // #end
-        dispatcher.register(Commands.literal("dhg")
+        for (String root : java.util.List.of("polaris","dhg")) dispatcher.register(Commands.literal(root)
             .executes(ctx -> {
                 var p = ctx.getSource().getPlayerOrException();
                 Game.of(p).show(p, false);
                 return 1;
-            }).then(Commands.literal("hud").executes(ctx -> {
+            }).then(Commands.literal("all")
+                .then(Commands.argument("message",net.minecraft.commands.arguments.MessageArgument.message())
+                    .executes(ctx -> {
+                        var sender=ctx.getSource().getPlayerOrException();
+                        net.minecraft.commands.arguments.MessageArgument.resolveChatMessage(ctx,"message",
+                            message -> Game.broadcastAll(sender,message));
+                        return 1;
+                    })))
+            .then(Commands.literal("hud").executes(ctx -> {
                 var p = ctx.getSource().getPlayerOrException();
                 Game.of(p).show(p, true);
                 return 1;
             })));
+    }
+}
+
+// Restrict the final recipient list, after normal validation, filtering and server chat events.
+@Mixin(net.minecraft.server.players.PlayerList.class)
+abstract class TeamChatHook {
+    @Redirect(method="broadcastChatMessage(Lnet/minecraft/network/chat/PlayerChatMessage;Ljava/util/function/Predicate;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V",
+        at=@At(value="INVOKE",target="Lnet/minecraft/server/level/ServerPlayer;sendChatMessage(Lnet/minecraft/network/chat/OutgoingChatMessage;ZLnet/minecraft/network/chat/ChatType$Bound;)V"))
+    private void dhg$deliver(ServerPlayer recipient,net.minecraft.network.chat.OutgoingChatMessage outgoing,
+            boolean filter,net.minecraft.network.chat.ChatType.Bound binding,
+            net.minecraft.network.chat.PlayerChatMessage message,java.util.function.Predicate<ServerPlayer> predicate,
+            ServerPlayer sender,net.minecraft.network.chat.ChatType.Bound original) {
+        if(sender!=null && binding.chatType().is(net.minecraft.network.chat.ChatType.CHAT)) {
+            binding=Game.of(sender).teamMessage(sender,recipient,binding);
+            if(binding==null)return;
+        }
+        recipient.sendChatMessage(outgoing,filter,binding);
     }
 }
 

@@ -1,4 +1,4 @@
-"""Opt-in process supervisor for disposable Diversity Hunter Game worlds (Python 3.12+)."""
+"""Opt-in process supervisor for disposable Polaris Manhunt worlds (Python 3.12+)."""
 from __future__ import annotations
 
 import os
@@ -72,7 +72,7 @@ def retire(root: Path, token: str, exit_code: int) -> bool:
             item = Path(folder) / name
             if link(item) or item.is_mount():
                 raise RuntimeError(f"Refusing linked entry {item}")
-    print(f"[DHG] Removing completed arena {world.name}", flush=True)
+    print(f"[Polaris Manhunt] Removing completed arena {world.name}", flush=True)
     shutil.rmtree(verify(root, token))
     (root / CURRENT).unlink()
     return True
@@ -97,11 +97,11 @@ def main(command: list[str]) -> int:
     try:
         while True:
             world, token = arena(root)
-            print(f"[DHG] Starting {world.name}", flush=True)
+            print(f"[Polaris Manhunt] Starting {world.name}", flush=True)
             result = subprocess.run([*command, "--world", world.name],
                                     env={**os.environ, "DHG_ARENA_TOKEN": token})
             if not retire(root, token, result.returncode):
-                print("[DHG] Server stopped. Keeping the arena.", flush=True)
+                print("[Polaris Manhunt] Server stopped. Keeping the arena.", flush=True)
                 return result.returncode
     finally:
         lock.unlink(missing_ok=True)

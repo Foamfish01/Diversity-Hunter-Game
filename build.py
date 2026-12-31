@@ -8,9 +8,12 @@ ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT/'versions.json').read_bytes())
 CACHE = Path(os.getenv('DHG_CACHE', ROOT/'build/cache')).resolve()
 DIST = ROOT/'dist'
-VERSION = '0.1.0'
+VERSION = '0.2.0-preview.7-voice.1'
 ID = 'diversityhunter'
-NAME = 'Diversity Hunter Game'
+NAME = 'Polaris Manhunt'
+ARTIFACT = NAME.replace(' ', '')
+ICON = 'assets/diversityhunter/textures/polaris.png'
+DESCRIPTION = '高度可自定义的猎人游戏。自由设定胜利条件、阵营装备、效果和追踪规则。'
 MIXINS = 'diversityhunter.mixins.json'
 JAVAC = Path(os.environ['JAVA_HOME'])/'bin/javac' if os.environ.get('JAVA_HOME') else 'javac'
 
@@ -20,7 +23,7 @@ def fetch(info, path):
         return path
     print("Fetching", info["url"], flush=True)
     request = Request(info["url"], headers={
-        "User-Agent": f"DiversityHunterGame/{VERSION} (+https://github.com/Foamfish01/Diversity-Hunter-Game)"
+        "User-Agent": f"{ARTIFACT}/{VERSION} (+https://github.com/Foamfish01/Diversity-Hunter-Game)"
     })
     for attempt in range(3):
         try:
@@ -52,13 +55,14 @@ def prepare(version):
 
 def select(text, minor):
     # Each bounded block holds one game API change. Keep the rest as shared Java.
-    output, active = [], True
+    output, active = [], [True]
     for line in text.splitlines():
         marker = line.strip()
-        if marker.startswith('// #if '): active = minor >= int(marker.split()[-1])
-        elif marker == '// #else': active = not active
-        elif marker == '// #end': active = True
-        elif active: output.append(line)
+        if marker.startswith('// #if '): active.append(active[-1] and minor >= int(marker.split()[-1]))
+        elif marker == '// #else': active[-1] = active[-2] and not active[-1]
+        elif marker == '// #end': active.pop()
+        elif active[-1]: output.append(line)
+    if len(active) != 1: raise ValueError("Unclosed version block")
     return '\n'.join(output)+'\n'
 
 def manifest(loader, version):
@@ -66,24 +70,32 @@ def manifest(loader, version):
     if loader == 'forge': base += 'MixinConfigs: '+MIXINS+'\r\n'
     files = {'META-INF/MANIFEST.MF':base+'\r\n', MIXINS:json.dumps({
         'required': True, 'minVersion':'0.8', 'package':'dhg.mixin', 'compatibilityLevel':'JAVA_21',
-        'mixins':['ServerHooks','CommandHook','DialogHook','CompassHook','DeathHook','PortalHook','DragonHook'],
-        'client':['HotkeyHook','HudHook'], 'injectors':{'defaultRequire':1}
+        'mixins':['ServerHooks','CommandHook','DialogHook','CompassHook','DeathHook','PortalHook','DragonHook','TeamChatHook'],
+        'client':['HotkeyHook','HudHook','NameTagHook','ChatNameHook','XaeroRadarHook','TabNameHook','MatchBarHook','SoloTabHook','BearingHook'], 'injectors':{'defaultRequire':1}
     },indent=2)}
     if loader == 'fabric':
         files['fabric.mod.json']=json.dumps({'schemaVersion':1,'id':ID,'version':VERSION,'name':NAME,
-            'description':'Two-team Minecraft manhunt with a live HUD and server-managed goals.',
+            'description':DESCRIPTION,
             'authors':['Foamfish01'],'environment':'*','mixins':[MIXINS],
+            'icon':ICON,
+            'entrypoints':{'voicechat':['dhg.voice.PolarisVoicePlugin'],'modmenu':['dhg.client.ModMenuIntegration']},
+            'contact':{'homepage':'https://github.com/Foamfish01/Diversity-Hunter-Game',
+                       'issues':'https://github.com/Foamfish01/Diversity-Hunter-Game/issues'},
+            'suggests':{'voicechat':'2.6.x'},
             'depends':{'minecraft':'='+version,'fabricloader':'>=0.18.4','java':'>=25'}},indent=2)
     else:
         neo = loader=='neoforge'
         toml = 'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="All Rights Reserved"\n'
         toml += f'[[mods]]\nmodId="{ID}"\nversion="{VERSION}"\ndisplayName="{NAME}"\nauthors="Foamfish01"\n'
-        toml += 'description="Two-team manhunt with a live HUD and server-managed goals."\n'
+        toml += f'logoFile="{ICON}"\nlogoBlur=false\ndescription="{DESCRIPTION}"\n'
         if not neo: toml += 'displayTest="IGNORE_ALL_VERSION"\n'
         else: toml += f'[[mixins]]\nconfig="{MIXINS}"\n'
         toml += f'[[dependencies.{ID}]]\nmodId="minecraft"\n'
         toml += 'type="required"\n' if neo else 'mandatory=true\n'
         toml += f'versionRange="[{version}]"\nordering="NONE"\nside="BOTH"\n'
+        toml += f'[[dependencies.{ID}]]\nmodId="voicechat_api"\n'
+        toml += 'type="optional"\n' if neo else 'mandatory=false\n'
+        toml += 'versionRange="[2.6.20,)"\nordering="AFTER"\nside="BOTH"\n'
         files['META-INF/'+('neoforge.' if neo else '')+'mods.toml']=toml
     return files
 
@@ -104,9 +116,14 @@ def build(version):
     subprocess.run([JAVAC,'-J-Duser.language=en','--release','25','-encoding','UTF-8','-proc:none',
                     '-cp',os.pathsep.join(map(str,cp)),'-d','classes',*[str(f.relative_to(stage)) for f in src.rglob('*.java')]],cwd=stage,check=True)
     for loader in ('fabric','forge','neoforge'):
-        name = f'DiversityHunterGame-{VERSION}-mc{version}-{loader}.jar'
+        name = f'{ARTIFACT}-{VERSION}-mc{version}-{loader}.jar'
         entries = {k:v.encode() for k,v in manifest(loader,version).items()}
+        resources = ROOT/'resources'
+        for f in (resources/'assets').rglob('*'):
+            if f.is_file() and f.suffix in {'.png', '.ttf', '.txt'}:
+                entries[f.relative_to(resources).as_posix()] = f.read_bytes()
         for f in classes.rglob('*.class'):
+            if loader!='fabric' and f.name=='ModMenuIntegration.class': continue
             if 'entry' in f.parts and f.stem.lower() != loader+'entry': continue
             entries[f.relative_to(classes).as_posix()] = f.read_bytes()
         with zipfile.ZipFile(DIST/name,'w',compression=zipfile.ZIP_DEFLATED) as jar:

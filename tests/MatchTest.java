@@ -24,6 +24,37 @@ public class MatchTest {
         return m;
     }
     public static void main(String[] args) {
+        var channels = lobby(DRAGON);
+        check(channels.channel(h)==HUNTER && channels.channel(a)==RUNNER && channels.channel(b)==null);
+        channels.toggle(b,WATCH); check(channels.channel(b)==WATCH);
+        channels.toggle(b,WATCH); check(channels.channel(b)==null);
+        channels.toggle(b,HUNTER); check(channels.channel(b)==HUNTER);
+        channels.toggle(b,RUNNER); check(channels.channel(b)==RUNNER);
+        channels.start(Set.of(a,b,h));
+        check(channels.channel(UUID.randomUUID())==WATCH);
+        check(channels.death(a)==null && channels.channel(a)==WATCH && channels.channel(b)==RUNNER);
+        channels.finish(); check(channels.channel(a)==RUNNER);
+        var crowd=new Match();
+        var playersInChat=new ArrayList<UUID>();
+        for(int i=0;i<100;i++){
+            UUID id=UUID.randomUUID();playersInChat.add(id);
+            crowd.join(id, i<60?HUNTER:i<95?RUNNER:WATCH);
+        }
+        crowd.start(Set.copyOf(playersInChat));
+        for(int i=0;i<100;i++)for(int j=0;j<100;j++)
+            check(crowd.receivesChat(playersInChat.get(i),playersInChat.get(j))==((i<60)==(j<60) && (i<95)==(j<95)));
+        crowd.death(playersInChat.get(60));
+        check(!crowd.receivesChat(playersInChat.get(60),playersInChat.get(61)) && crowd.receivesChat(playersInChat.get(60),playersInChat.get(98)));
+        crowd.finish();
+        crowd.rules(crowd.rules().withChannels(false,true));
+        check(crowd.receivesChat(playersInChat.get(1),playersInChat.get(65)));
+        var legacy=Rules.read(new Properties());
+        check(legacy.teamChat() && legacy.teamVoice());
+        for(boolean chat:new boolean[]{true,false})for(boolean voice:new boolean[]{true,false}){
+            var saved=legacy.withChannels(chat,voice).withQuota("30%");
+            var loaded=Rules.read(saved.properties());
+            check(saved.equals(loaded) && loaded.teamChat()==chat && loaded.teamVoice()==voice);
+        }
         var m = lobby(DRAGON);
         rejected(() -> m.start(Set.of(a)));
         m.join(h,HUNTER);
@@ -32,7 +63,7 @@ public class MatchTest {
         rejected(() -> m.goal(NETHER));
         rejected(() -> m.rules(Rules.DEFAULT));
         check(m.death(h) == null && m.team(h) == HUNTER);
-        check(m.dragon(false) == null && m.dragon(true) == RUNNERS);
+        check(m.dragon(0) == null && m.dragon(1) == RUNNERS);
         m.finish();
         check(!m.running() && m.death(a) == null);
         m.start(both);
@@ -69,6 +100,54 @@ public class MatchTest {
         timed.finish(); timed.start(three);
         for(int i=1; i<1200; i++) check(timed.advance(three) == null);
         check(timed.advance(three) == HUNTERS);
+        var expired = lobby(END);
+        expired.join(b,RUNNER);
+        expired.rules(new Rules(0,1,0,1,0,64,15,Rules.Tracking.ALL,false));
+        expired.start(three);
+        check(expired.advance(both)==null && expired.eliminated(b));
+        check(expired.advance(three)==null && expired.eliminated(b));
+        expired.finish();
+        expired.start(three);
+        check(!expired.eliminated(b) && expired.advance(Set.of(a,b))==RUNNERS);
+        expired.finish();
+        expired.rules(new Rules(0,1,1,2,0,64,15,Rules.Tracking.ALL,false));
+        expired.start(three);
+        check(expired.travel(b,false,false,true)==null);
+        for(int i=0;i<20;i++) check(expired.advance(both)==null);
+        check(expired.eliminated(b) && expired.travel(a,false,false,true)==RUNNERS);
+        var join = new Match();
+        for(var team:Match.Team.values()){
+            join.toggle(a,team);check(join.selected(a) && join.team(a)==team);
+            join.toggle(a,team);check(!join.selected(a) && join.count(team)==0);
+        }
+        var ratio=Rules.DEFAULT.withQuota("50%");
+        check(ratio.threshold(3)==2 && ratio.threshold(4)==2 && ratio.threshold(1)==1);
+        check(Rules.read(ratio.properties()).equals(ratio));
+        check(!Rules.read(new Properties()).percent());
+        rejected(()->ratio.withQuota("0%"));rejected(()->ratio.withQuota("101%"));
+        rejected(()->ratio.withQuota("0"));rejected(()->ratio.withQuota("1001"));
+        var c=UUID.randomUUID();var four=Set.of(h,a,b,c);
+        var quota=lobby(END);quota.join(b,RUNNER);quota.join(c,RUNNER);
+        quota.rules(ratio);quota.start(four);
+        rejected(()->quota.toggle(a,WATCH));
+        check(quota.death(c)==null && quota.threshold()==2);
+        check(quota.travel(a,false,false,true)==null && quota.travel(a,false,false,true)==null);
+        check(quota.death(a)==null && quota.travel(b,false,false,true)==RUNNERS);
+        quota.finish();quota.goal(DRAGON);quota.start(four);
+        check(quota.dragon(1)==null && quota.dragon(2)==RUNNERS);
+        quota.finish();quota.rules(ratio.withQuota("3"));quota.start(four);
+        check(quota.death(a)==HUNTERS);
+        var watch=UUID.randomUUID();
+        var elimination=lobby(END);
+        elimination.join(watch,WATCH);elimination.join(b,RUNNER);
+        elimination.rules(new Rules(0,2,60,1,0,32,15,Rules.Tracking.HUNTERS,true));
+        elimination.start(Set.of(h,a,b,watch));
+        check(!elimination.eliminated(watch) && elimination.team(watch)==WATCH);
+        check(elimination.death(a)==null && !elimination.eliminated(a) && elimination.lives(a)==1);
+        check(elimination.death(a)==null && elimination.eliminated(a) && elimination.lives(a)==0);
+        check(elimination.team(a)==WATCH && elimination.death(a)==null);
+        elimination.finish();
+        check(!elimination.eliminated(a) && elimination.team(a)==RUNNER && elimination.lives(a)==2);
         var large = new Match();
         var ids = new LinkedHashSet<UUID>();
         for(int i=0;i<100;i++) {

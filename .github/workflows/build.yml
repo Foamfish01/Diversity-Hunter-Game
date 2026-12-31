@@ -18,5 +18,5 @@ jobs:
       - run: python tests/check.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Diversity-Hunter-Game
+          name: Polaris-Manhunt
           path: dist/*.jar
