@@ -27,6 +27,8 @@ public final class Match {
         return total == 0 ? -1 : total - deaths.getOrDefault(id, 0);
     }
     private final Map<UUID, Team> teams = new HashMap<>();
+    private final Set<UUID> ready = new HashSet<>();
+    private int countdown = -1;
     private final Map<UUID, Long> absentSince = new HashMap<>();
     private final Set<UUID> out = new HashSet<>();
     private boolean running;
@@ -35,6 +37,12 @@ public final class Match {
     private long ticks;
 
     public boolean running() { return running; }
+    public boolean canViewTeammates(UUID viewer) {
+        return running && team(viewer) != Team.WATCH;
+    }
+    public boolean canViewInventory(UUID viewer, UUID target) {
+        return canViewTeammates(viewer) && !viewer.equals(target) && team(target) == team(viewer);
+    }
     public long seconds() { return ticks / 20; }
     public Goal goal() { return goal; }
     public void goal(Goal value) { lobby(); goal = Objects.requireNonNull(value); }
@@ -49,22 +57,59 @@ public final class Match {
     public boolean selected(UUID id) { return teams.containsKey(id); }
     public int count(Team team) { return (int)teams.keySet().stream().filter(id -> team(id) == team).count(); }
     public float progress() { return (float)count(Team.RUNNER) / Math.max(1, initialRunners); }
-    public void join(UUID player, Team team) { lobby(); teams.put(player, team); }
+    public void join(UUID player, Team team) { lobby(); ready.remove(player); teams.put(player, team); }
     public void toggle(UUID player,Team team) {
         lobby();
+        ready.remove(player);
         if (teams.get(player)==team) teams.remove(player);
         else teams.put(player,team);
     }
     public int threshold(){return rules.threshold(initialRunners);}
-    private void lobby() { if (running) throw new IllegalStateException("比赛已开始，阵营和规则已锁定"); }
+    private void lobby() {
+        if (running || countingDown()) throw new IllegalStateException("开局期间阵营和规则已锁定");
+    }
+    public boolean ready(UUID id) { return ready.contains(id); }
+    public void prepare(UUID id) {
+        lobby();
+        if (team(id) == Team.WATCH) throw new IllegalStateException("请先加入猎人或逃生者");
+        ready.add(id);
+    }
+    public void unprepare(UUID id) { ready.remove(id); }
+    public boolean countingDown() { return countdown >= 0; }
+    public void cancelCountdown() { countdown = -1; }
+    public void beginCountdown(Set<UUID> online, boolean force) {
+        lobby();
+        validateTeams(online);
+        if (!force && online.stream().anyMatch(id -> team(id) != Team.WATCH && !ready(id)))
+            throw new IllegalStateException("有人未准备");
+        // A returning player who missed the roll call must join as a spectator.
+        teams.keySet().retainAll(online);
+        ready.retainAll(online);
+        countdown = 5 * 20;
+    }
+    /** Return 5..1 on second boundaries, 0 at kickoff, and -1 on other ticks. */
+    public int countdownTick() {
+        if (!countingDown()) return -1;
+        int left = countdown--;
+        return left % 20 == 0 ? left / 20 : -1;
+    }
+    private void validateTeams(Set<UUID> online) {
+        int hunters = 0, runners = 0;
+        for (var id : online) {
+            if (team(id) == Team.HUNTER) hunters++;
+            if (team(id) == Team.RUNNER) runners++;
+        }
+        if (hunters == 0 || runners == 0)
+            throw new IllegalStateException("两队至少各需一名在线玩家");
+        if (rules.threshold(runners) > runners)
+            throw new IllegalStateException("所需人数超过在线逃生者数");
+    }
 
     public void start(Set<UUID> online) {
         lobby();
+        validateTeams(online);
         teams.keySet().retainAll(online);
-        if (count(Team.RUNNER) == 0 || count(Team.HUNTER) == 0)
-            throw new IllegalStateException("两队至少各需一名在线玩家");
-        if (rules.threshold(count(Team.RUNNER)) > count(Team.RUNNER))
-            throw new IllegalStateException("所需人数超过在线逃生者数");
+        ready.clear();
         initialRunners = count(Team.RUNNER);
         ticks = 0;
         running = true;
@@ -121,6 +166,8 @@ public final class Match {
     }
     public void finish() {
         running = false;
+        cancelCountdown();
+        ready.clear();
         ticks = 0;
         absentSince.clear();
         out.clear();

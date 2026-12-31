@@ -3,10 +3,14 @@ package dhg.client;
 import java.util.*;
 import java.util.regex.*;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.protocol.common.ServerboundCustomClickActionPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.dialog.*;
 import net.minecraft.server.dialog.action.CustomAll;
 import net.minecraft.server.dialog.body.PlainMessage;
@@ -21,6 +25,7 @@ public final class HunterHud extends GlassScreen {
     private final boolean homePage;
     private final Map<String,EditBox> fields=new LinkedHashMap<>();
     private final GearPicker picker;
+    private final TeammateHud teammates;
     private boolean sent;
     private int draftGoal=-1;
     private boolean percentage;
@@ -31,12 +36,22 @@ public final class HunterHud extends GlassScreen {
 
     public static boolean warmAssets(){return warmNext() && GearPicker.prepare(64);}
     public static boolean accepts(MultiActionDialog page){
-        return page.common().externalTitle().map(c->c.getString().equals("dhg:hud")).orElse(false)
-            && page.actions().size()<=10 && page.common().body().size()<=8 && page.common().inputs().size()<=3
+        return page.common().externalTitle().map(c->switch(c.getString()){
+                case "dhg:hud","dhg:ready" -> true;
+                case "dhg:team","dhg:team_sync" -> !page.actions().isEmpty() && page.common().body().size()>=2;
+                default -> false;
+            }).orElse(false)
+            && page.actions().size()<=13 && page.common().body().size()<=12 && page.common().inputs().size()<=3
             && page.common().inputs().stream().allMatch(i->i.control() instanceof TextInput)
             && page.common().body().stream().allMatch(b->b instanceof PlainMessage)
             && page.actions().stream().allMatch(a->a.action().orElse(null) instanceof CustomAll c
                 && c.id().getNamespace().equals("diversityhunter"));
+    }
+    /** A late reply must never reopen the panel or replace a different teammate's inventory. */
+    public static boolean applyUpdate(net.minecraft.client.gui.screens.Screen current,MultiActionDialog page){
+        if(!page.common().externalTitle().orElseThrow().getString().equals("dhg:team_sync"))return false;
+        if(current instanceof HunterHud hud && !hud.sent && hud.teammates!=null)hud.teammates.update(page);
+        return true;
     }
     public HunterHud(MultiActionDialog page){
         super(page.common().title());
@@ -46,6 +61,8 @@ public final class HunterHud extends GlassScreen {
         homePage=name.equals(dhg.Brand.NAME) || name.contains("猎人游戏");
         labels=page.actions().stream().map(a->a.button().label().getString()).toList();
         lines=page.common().body().stream().map(b->((PlainMessage)b).contents().getString()).toList();
+        teammates=page.common().externalTitle().map(c->c.getString().equals("dhg:team")).orElse(false)
+            ?new TeammateHud(page):null;
         picker=initial("items")!=null && initial("effects")!=null && has("保存配置") ?
             new GearPicker(this,initial("items"),initial("effects"),name.contains("猎人")):null;
         if(has("保存目标")){
@@ -58,7 +75,8 @@ public final class HunterHud extends GlassScreen {
             }
         }
         if(picker!=null && !lines.isEmpty() && !line(0).startsWith("物品*"))notifyUser(lines.getLast());
-        else if(homePage && lines.size()>2 && !lines.getLast().startsWith("已选择"))
+        else if(homePage && lines.size()>2 && !lines.getLast().startsWith("已选择")
+                && !lines.getLast().startsWith("已准备 ") && !lines.getLast().startsWith("未准备 "))
             notifyUser(lines.getLast());
     }
     String initial(String key){
@@ -77,11 +95,13 @@ public final class HunterHud extends GlassScreen {
         var action=(CustomAll)page.actions().get(index).action().orElseThrow();
         minecraft.getConnection().send(new ServerboundCustomClickActionPacket(action.id(), Optional.of(values)));
         String intent=label(index);
-        if(intent.equals("确认开始")||intent.equals("确认结束")||intent.endsWith("格")||intent.equals("自动追踪最近"))onClose();
+        if(intent.equals("确认开始")||intent.equals("确认强制开始")||intent.equals("确认结束")||intent.endsWith("格")||intent.equals("自动追踪最近"))onClose();
         else requestedAt=System.nanoTime();
     }
     @Override public void tick(){
         super.tick();
+        if(teammates!=null && !sent && !settingsOpen() && minecraft.getConnection()!=null)
+            teammates.tick(minecraft.getConnection());
         if(requestedAt!=0 && System.nanoTime()-requestedAt>5_000_000_000L){
             requestedAt=0;notifyUser("响应超时，请按 H 重新打开");
         }
@@ -116,7 +136,7 @@ public final class HunterHud extends GlassScreen {
         if(homePage || sent)onClose();else back();
     }
     private void back(){
-        for(String key:List.of("返回大厅","返回规则","返回编辑"))if(has(key)){route(key);return;}
+        for(String key:List.of("返回比赛","返回大厅","返回规则","返回编辑"))if(has(key)){route(key);return;}
         onClose();
     }
     @Override void createEditors(){
@@ -138,16 +158,18 @@ public final class HunterHud extends GlassScreen {
     }
     @Override void content(){
         settingsButton();
+        if(teammates!=null){teammates.draw(this);return;}
         if(picker!=null){picker.draw();return;}
         if(homePage){
             if(label(0).contains("猎人"))lobby();else inGame();
         } else if(name.equals("胜利目标"))goals();
         else if(name.equals("比赛规则"))rules();
         else if(name.equals("赛后换图"))rotation();
+        else if(name.endsWith("阵营预览"))preview();
         else if(!fields.isEmpty())numbers();
         else if(name.startsWith("在线名单"))roster();
         else if(name.startsWith("追踪目标"))tracker();
-        else if(name.equals("确认开局") || name.equals("结束比赛"))confirm();
+        else if(name.equals("确认开局") || name.equals("强制开始") || name.equals("结束比赛"))confirm();
         else fallback();
     }
     private Item goalItem(int i){
@@ -161,7 +183,8 @@ public final class HunterHud extends GlassScreen {
         String who=i==0?"猎人":"逃生者";
         String action=who+"装备与效果";
         boolean chosen=label(i).startsWith("✓"),admin=has(action);
-        boolean hover=hit(x,48,187,admin?65:96,()->route(i));
+        boolean preview=chosen && has("本队装备与队友");
+        boolean hover=hit(x,48,preview?108:187,admin||preview?65:96,()->route(i));
         double progress=tween("role"+i,hover);
         panorama(x,48,96,i,progress,chosen);
         big(who,x+14,63,1.62f,WHITE);
@@ -171,63 +194,92 @@ public final class HunterHud extends GlassScreen {
         }
         whiteIcon("people",x+13,85,12);
         text(count(label(i))+" 人",x+31,87,WHITE);
-        if(admin){
-            boolean hot=hit(x,113,187,31,()->route(action));
-            double v=tween("kit"+i,hot);
-            if(v>0)color("solid",x+4,115,179,26,0xffffff,v*.20);
-            separator(x+13,112,161,0x55ffffff);
-            whiteIcon("cube",x+13,122,12);text("装备与效果",x+31,124,WHITE);
-            whiteIcon("arrow",x+161,122,12);
+        if(preview && minecraft.getConnection()!=null){
+            boolean heads=hit(x+108,48,79,65,()->route("本队装备与队友"));
+            int shown=0;
+            for(var info:minecraft.getConnection().getOnlinePlayers()){
+                if(TeamNames.role(info.getProfile().name())!=i+1)continue;
+                int xx=x+154-shown*19;
+                surface(heads?"white":"milk",xx-2,80,19,19);
+                PlayerFaceExtractor.extractRenderState(graphics,info.getSkin(),xx,82,15);
+                if(++shown==3)break;
+            }
+        }
+        boolean kit=admin||preview;
+        boolean hot=kit?hit(x,113,187,31,()->route(admin?action:"本队装备与队友")):hover;
+        double v=tween("kit"+i,hot);
+        color("solid",x+7,115,173,22,0xffffff,.13+v*.15);
+        color("selection",x+7,115,173,22,0xffffff,.34+v*.44);
+        if(kit){
+            whiteIcon("cube",x+13,120,12);text(admin?"装备与效果":"预览",x+31,122,WHITE);
+            whiteIcon("arrow",x+161,120,12);
         }else{
             text(chosen?"已加入":"加入阵营",x+13,122,WHITE);
             if(!chosen)whiteIcon("arrow",x+159,119,14);
         }
     }
+    private String[] readiness(){
+        if (minecraft.level != null) {
+            var team = minecraft.level.getScoreboard().getPlayerTeam("dhg_ready");
+            if (team != null) {
+                String value = team.getPlayerPrefix().getString();
+                if (value.startsWith("已准备 ") && value.contains("\n")) return value.split("\n",2);
+            }
+        }
+        return new String[]{line(2), line(3).startsWith("未准备 ") ? line(3).substring(4).trim() : ""};
+    }
     private void lobby(){
         header(dhg.Brand.NAME,null);
         String status=line(0).split("/")[0].trim();
+        boolean preparing=line(2).startsWith("已准备 ");
+        if(preparing)status=readiness()[0];
         int x=46+Math.round(measure(dhg.Brand.NAME)*1.31f)+12;
         color("swatch",x,22,4,4,0x21a773,1);text(crop(status,232-x),x+10,20,DIM);
         boolean names=hit(247,12,84,24,()->route(3));
-        if(names)surface("chip",247,12,84,24);
+        buttonFace(247,12,84,24,names);
         icon("people",256,17,14);text("在线名单",276,20,INK);
         team(0,16);team(1,213);
         int goal=currentGoal();boolean admin=has("胜利目标");
-        int w=admin?174:251;
-        surface("white",16,155,384,42);
-        boolean hover=hit(16,155,w,42,admin?()->route("胜利目标"):null);
-        double amount=tween("goal",hover);
-        if(amount>0)color("solid",19,158,w-6,36,HudStyle.isDark()?0xffffff:HudStyle.accent(),.12*amount);
+        if(admin)buttonFace(16,155,174,42,hit(16,155,174,42,()->route("胜利目标")));
+        else surface("white",16,155,248,42);
         stack(new ItemStack(goalItem(goal)),29,166,20);
         String req=line(1).contains("达成")?count(line(1))+(line(1).contains("%")?"%":" 人"):"";
         text("胜利目标",58,165,DIM);
         right(req,admin?161:248,165,DEEP);
         text(GOALS[goal],58,179,INK);
         if(admin)icon("arrow",168,170,12);
-        divider(admin?191:268,166,20);
-        utilityBar(admin?192:269,admin?104:131,"settings","比赛规则",()->route(admin?"比赛规则":"查看规则"));
-        if(admin){divider(296,166,20);utilityBar(297,103,"cycle","赛后换图",()->route("赛后换图"));}
+        utilityBar(admin?198:272,admin?97:128,"settings","比赛规则",()->route(admin?"比赛规则":"查看规则"));
+        if(admin)utilityBar(303,97,"cycle","赛后换图",()->route("赛后换图"));
         boolean watching=label(2).startsWith("✓");
         boolean hoverEye=hit(16,212,72,28,()->route(2));
-        if(watching||hoverEye)surface(watching?"ink":"milk",16,215,72,22);
+        if(watching)blend("ink","blue",16,215,72,22,tween("watching",hoverEye));
+        else buttonFace(16,215,72,22,hoverEye);
         icon(watching?"check":"eye",24,220,12);
         text("观战 "+count(label(2)),40,222,watching?HudStyle.foreground():INK);
+        if(preparing && (!admin || !hasNotice())){
+            boolean prepared=has("取消准备");
+            if(prepared || has("准备")){
+                String choice=prepared?"取消准备":"准备";
+                if(admin)pill(92,212,73,28,choice,()->route(choice),!prepared);
+                else action(choice,()->route(choice));
+            }
+            if(has("强制开始"))secondary(230,213,72,"强制开始",()->route("强制开始"));
+        }
         if(has("开始比赛")){
             boolean play=hit(310,212,90,28,()->route("开始比赛"));
             blend("ink","blue",310,215,90,22,tween("start",play));
             icon("play",325,221,10);text("开始比赛",341,222,HudStyle.foreground());
-        }else action("完成",this::onClose);
+        }
     }
     private void utilityBar(int x,int w,String symbol,String label,Runnable run){
         boolean hover=hit(x,155,w,42,run);
-        double v=tween(symbol,hover);
-        if(v>0)color("solid",x+3,158,w-6,36,HudStyle.isDark()?0xffffff:HudStyle.accent(),.12*v);
+        buttonFace(x,155,w,42,hover);
         int start=x+(w-measure(label)-21)/2;
         icon(symbol,start,169,14);text(label,start+21,172,INK);
     }
     private void utility(int x,int y,int w,String symbol,String label,Runnable run){
         boolean hover=hit(x,y,w,43,run);
-        blend("white","hot",x,y,w,43,tween(symbol,hover));
+        buttonFace(x,y,w,43,hover);
         int start=x+(w-measure(label)-24)/2;
         icon(symbol,start,y+12,18);text(label,start+24,y+18,INK);
     }
@@ -238,11 +290,13 @@ public final class HunterHud extends GlassScreen {
         stack(new ItemStack(goalItem(currentGoal())),323,69,36);
         text("本局目标",33,66,DEEP);
         big(line(1).replaceFirst("^目标\\s*",""),33,88,1.5f,INK);
-        boolean tracking=has("追踪对手");
-        if(tracking)utility(16,142,122,"mark","追踪对手",()->route("追踪对手"));
-        utility(tracking?147:16,142,tracking?122:187,"people","比赛名单",()->route("比赛名单"));
-        utility(tracking?278:213,142,tracking?122:187,"settings","本局规则",()->route("本局规则"));
-        if(has("结束比赛"))quiet(16,213,62,"结束比赛",()->route("结束比赛"));
+        int count=2+(has("追踪对手")?1:0)+(has("队友")?1:0);
+        int x=16,w=(384-8*(count-1))/count;
+        if(has("队友")){utility(x,142,w,"cube","队友",()->route("队友"));x+=w+8;}
+        if(has("追踪对手")){utility(x,142,w,"mark","追踪对手",()->route("追踪对手"));x+=w+8;}
+        utility(x,142,w,"people","比赛名单",()->route("比赛名单"));x+=w+8;
+        utility(x,142,400-x,"settings","本局规则",()->route("本局规则"));
+        if(has("结束比赛"))secondary(16,213,72,"结束比赛",()->route("结束比赛"));
         action("继续游戏",this::onClose);
     }
     private void switchQuota(boolean ratio){
@@ -370,29 +424,85 @@ public final class HunterHud extends GlassScreen {
         header("赛后换图",this::back);
         if(fields.isEmpty()){
             stack(new ItemStack(Items.GRASS_BLOCK),192,74,32);
-            center("当前地图受保护",208,128,INK);
+            center(line(0),208,123,INK);
+            center(line(1),208,142,DIM);
             action("返回大厅",this::back);
         }else{
             surface("white",16,49,384,70);
             stack(new ItemStack(Items.GRASS_BLOCK),30,65,36);
-            text(line(0),82,64,INK);text(line(1),82,81,RED);text(line(2),82,97,DIM);
-            numberRow(134,"重启倒计时","5 至 300 秒",fields.get("delay"),5,300,5);
-            if(has("关闭换图"))quiet(16,213,62,"关闭换图",()->route("关闭换图"));
+            text(line(0),82,64,INK);text(line(1),82,81,line(1).contains("ZIP")?INK:RED);text(line(2),82,97,DIM);
+            String timer = line(2).contains("全员退出") ? "空服等待时间" : "重启倒计时";
+            numberRow(134,timer,"5 至 300 秒",fields.get("delay"),5,300,5);
+            if(has("关闭换图"))secondary(16,213,72,"关闭换图",()->route("关闭换图"));
+            if(has("取消本次重启"))secondary(16,213,92,"取消本次重启",()->route("取消本次重启"));
             String action=has("保存倒计时")?"保存倒计时":"确认启用换图";
             action(action,()->route(action));
         }
+    }
+    void face(String player,int x,int y,int size){
+        var info=minecraft.getConnection()==null?null:minecraft.getConnection().getPlayerInfo(player);
+        if(info!=null)PlayerFaceExtractor.extractRenderState(graphics,info.getSkin(),x,y,size);
+        else icon("people",x,y,size);
+    }
+    private void preview(){
+        header(name,this::back);
+        int members=1;
+        while(members<lines.size()&&!line(members).startsWith("本队在线 "))members++;
+        surface("white",16,48,215,156);
+        surface("white",239,48,161,156);
+        text(line(0).replace("    1/1",""),27,59,DEEP);
+        text(line(members).replace("    1/1",""),249,59,DEEP);
+        for(int i=1;i<members;i++){
+            int y=78+(i-1)*25;
+            String row=line(i);
+            int split=row.lastIndexOf("    ");
+            if(split<0){text(crop(row,180),27,y+4,DIM);continue;}
+            String detail=row.substring(split+4);
+            var message=((PlainMessage)page.common().body().get(i)).contents();
+            if(message.getStyle().getHoverEvent() instanceof HoverEvent.ShowText hint){
+                Identifier id=Identifier.tryParse(hint.value().getString());
+                if(id!=null && detail.startsWith("×")){
+                    if(BuiltInRegistries.ITEM.containsKey(id))stack(new ItemStack(BuiltInRegistries.ITEM.getValue(id)),26,y,17);
+                }else if(id!=null)effectIcon(Identifier.fromNamespaceAndPath(id.getNamespace(),"textures/mob_effect/"+id.getPath()+".png"),26,y,17);
+            }
+            String label=row.substring(0,split);
+            String shown=crop(label,166-measure(detail));
+            text(shown,49,y+4,INK);
+            right(detail,221,y+4,DEEP);
+            if(!shown.equals(label)&&over(22,y-3,200,23))hint(label);
+        }
+        for(int i=members+1;i<lines.size();i++){
+            String player=line(i).trim();
+            int y=78+(i-members-1)*25;
+            face(player,249,y,16);
+            text(crop(player,115),272,y+4,INK);
+        }
+        for(String section:List.of("装备","队友")){
+            int x=section.equals("装备")?16:239;
+            String prev="上一页"+section,next="下一页"+section;
+            if(has(prev))round(x,211,25,"back",prev,()->route(prev));
+            if(has(next))round(x+31,211,25,"arrow",next,()->route(next));
+        }
+        action("返回大厅",this::back);
     }
     private void roster(){
         header(name,this::back);
         for(int i=0;i<lines.size();i++){
             int x=16+i%2*197,y=51+i/2*37;
-            var parts=line(i).trim().split("\\s+",2);
+            var parts=line(i).trim().split("\\s+",3);
             surface("white",x,y,187,31);
             String t=parts[0];
-            surface(t.equals("猎人")?"coral":t.equals("逃生者")?"aqua":"chip",x+6,y+5,53,21);
-            center(t,x+32,y+12,INK);
+            surface(t.equals("猎人")?"coral":t.equals("逃生者")?"aqua":"chip",x+5,y+5,38,21);
+            center(t,x+24,y+12,INK);
             int role=t.equals("猎人")?1:t.equals("逃生者")?2:0;
-            text(crop(part(parts,1),109),x+67,y+12,role==0?INK:TeamNames.label(role));
+            face(part(parts,1),x+47,y+8,15);
+            boolean state=parts.length==3 && (parts[2].equals("已准备") || parts[2].equals("未准备"));
+            text(crop(part(parts,1),state?78:109),x+67,y+12,role==0?INK:TeamNames.label(role));
+            if(state){
+                var live=readiness();
+                boolean waiting=live[0].startsWith("已准备 ")?Arrays.asList(live[1].split("、")).contains(parts[1]):parts[2].equals("未准备");
+                right(waiting?"未准备":"已准备",x+180,y+12,waiting?RED:DEEP);
+            }
         }
         pages();
     }
@@ -418,12 +528,12 @@ public final class HunterHud extends GlassScreen {
         pages();action("自动追踪最近",()->route("自动追踪最近"));
     }
     private void confirm(){
-        boolean start=has("确认开始");
+        boolean force=has("确认强制开始"),start=has("确认开始")||force;
         header(name,this::back);
         stack(new ItemStack(start?Items.COMPASS:Items.BARRIER),192,62,32);
-        for(int i=0;i<lines.size();i++)center(crop(line(i),360),208,115+i*18,line(i).contains("删除")?RED:i==0?INK:DIM);
-        quiet(232,213,62,"取消",this::back);
-        String choice=start?"确认开始":"确认结束";
+        for(int i=0;i<lines.size();i++)center(crop(line(i),360),208,115+i*18,line(i).contains("删除")||line(i).contains("跳过")?RED:i==0?INK:DIM);
+        secondary(219,213,62,"取消",this::back);
+        String choice=force?"确认强制开始":start?"确认开始":"确认结束";
         action(choice,()->route(choice));
     }
     private void fallback(){

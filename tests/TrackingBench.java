@@ -9,7 +9,7 @@ public final class TrackingBench {
  static List<Point> points(int i) {
   List<Point> roster = new ArrayList<>();
   for(int p=0;p<N;p++)roster.add(new Point(new UUID(1,p),"Player"+(100+p),p<90?HUNTER:RUNNER,
-       p*1.26+i*.13,60+p%5,p%13*4-i*.21,true));
+       p*1.26+i*.13,60+p%5,p%13*4-i*.21,true,false));
   return roster;
  }
  static double sq(Point p,Point q){

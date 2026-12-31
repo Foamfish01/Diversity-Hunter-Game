@@ -40,7 +40,7 @@ public record Rules(int hunterLives, int runnerLives, int grace, int required, i
         range(required, 1, percent?100:1000, percent?"达标百分比":"达标人数");
         range(minutes, 0, 1440, "比赛时长");
         range(radius, 1, 4096, "附近范围");
-        range(restartSeconds, 5, 300, "重启倒计时");
+        range(restartSeconds, 5, 300, "空服等待时间");
         java.util.Objects.requireNonNull(tracking);
     }
     private static void range(int value, int min, int max, String name) {

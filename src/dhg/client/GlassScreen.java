@@ -36,6 +36,8 @@ abstract class GlassScreen extends Screen {
     private String hoverText="";
     private String message="";
     private long messageUntil;
+    private long copyUntil,pasteUntil;
+    private boolean validPaste;
     private boolean settings,compassSettings,standalone;
     private HudLayoutEditor editor;
     void openPreferences(){standalone=settings=true;}
@@ -100,6 +102,8 @@ abstract class GlassScreen extends Screen {
         if(standalone && settings){onClose();return;}
         setFocused(null);clearKeyboard();settings=!settings;messageUntil=0;
         if(settings){
+            String notice=HudStyle.takeNotice();
+            if(notice!=null)notifyUser(notice);
             savedVisibility.clear();
             for(var ed:editors){savedVisibility.put(ed,ed.isVisible());ed.setVisible(false);}
         }else for(var ed:editors)ed.setVisible(savedVisibility.getOrDefault(ed,true));
@@ -173,8 +177,9 @@ abstract class GlassScreen extends Screen {
         layoutCanvas();persist();
     }
     private void preferences(){
-        header("界面设置",this::toggleSettings);
-        segment(145,13,217,new String[]{"外观","罗盘","编辑布局"},compassSettings?1:0,value->{
+        header(standalone?dhg.Brand.NAME:"界面设置",standalone?null:this::toggleSettings);
+        int tabX=standalone?176:145;
+        segment(tabX,13,362-tabX,new String[]{"外观","罗盘","编辑布局"},compassSettings?1:0,value->{
             if(value==2){startLayout();return;}
             compassSettings=value==1;clearKeyboard();
         });
@@ -193,7 +198,7 @@ abstract class GlassScreen extends Screen {
         int sizeY=HudStyle.simple?85:105;
         text("界面大小",16,sizeY+7,INK);
         step(78,sizeY,100,HudStyle.size+"%",()->resizeHud(HudStyle.size-5),()->resizeHud(HudStyle.size+5));
-        hit(100,sizeY,56,21,()->resizeHud(100));
+        hit(100,sizeY,56,21,()->resizeHud(HudStyle.DEFAULT_SIZE));
         int alphaY=HudStyle.simple?124:141;
         text("不透明度",16,alphaY-4,INK);
         slider(3,80,alphaY,58,HudStyle.opacity,HudStyle.accent());
@@ -224,23 +229,41 @@ abstract class GlassScreen extends Screen {
             slider(i,227,y,144,v,i==0?0xd4534d:i==1?0x25956a:0x4275d2);
             right(""+v,400,y-4,INK);
         }
-        color("swatch",204,182,10,10,c,1);
-        Runnable copy=()->{minecraft.keyboardHandler.setClipboard("#"+HudStyle.hex(activeColor));notifyUser("已复制色号");};
+        Runnable copy=()->{
+            minecraft.keyboardHandler.setClipboard("#"+HudStyle.hex(activeColor));
+            copyUntil=System.currentTimeMillis()+1400;
+        };
         Runnable paste=()->{
             String hex=minecraft.keyboardHandler.getClipboard().trim().replaceFirst("^#","");
-            if(!hex.matches("(?i)[0-9a-f]{6}")){notifyUser("色号应为六位");return;}
+            validPaste=hex.matches("(?i)[0-9a-f]{6}");
+            pasteUntil=System.currentTimeMillis()+1400;
+            if(!validPaste)return;
             HudStyle.colors[activeColor]=Integer.parseInt(hex,16);persist();
         };
-        hit(204,176,89,23,copy,paste);
-        quiet(309,174,40,"复制",copy);
-        quiet(359,174,40,"粘贴",paste);
-        text("#"+HudStyle.hex(activeColor),220,183,INK);
+        boolean code=hit(204,174,94,26,copy,paste);
+        blend("well","hot",204,176,94,22,tween("hex",code));
+        color("swatch",212,182,10,10,c,1);
+        text("#"+HudStyle.hex(activeColor),228,183,INK);
+        long now=System.currentTimeMillis();
+        secondary(304,174,45,now<copyUntil?"已复制":"复制",copy);
+        secondary(355,174,45,now>=pasteUntil?"粘贴":validPaste?"已粘贴":"无效",paste);
         line(16,204,384);
-        quiet(16,213,67,"重置配色",()->{HudStyle.reset();persist();});
-        if(standalone && minecraft.player!=null && !hasNotice() && minecraft.level!=null
-                && minecraft.level.getScoreboard().getPlayerTeam("dhg_bearings")!=null)
-            quiet(147,213,122,"打开比赛面板",this::matchPanel);
+        secondary(16,213,72,"重置配色",()->{HudStyle.reset();persist();});
+        if(!hasNotice()){
+            secondary(96,213,82,"配置文件夹",this::openConfigFolder);
+            if(standalone && minecraft.player!=null && minecraft.level!=null
+                    && minecraft.level.getScoreboard().getPlayerTeam("dhg_bearings")!=null)
+                secondary(186,213,100,"打开比赛面板",this::matchPanel);
+        }
         action("完成",this::toggleSettings);
+    }
+    private void openConfigFolder(){
+        if(!java.nio.file.Files.isDirectory(HudStyle.directory())){notifyUser("配置文件夹不可用");return;}
+        // #if 3
+        com.mojang.blaze3d.Blaze3D.openPath(HudStyle.directory());
+        // #else
+        net.minecraft.util.Util.getPlatform().openPath(HudStyle.directory());
+        // #end
     }
     private void compassPreferences(){
         surface("frost",16,47,384,59);
@@ -261,7 +284,7 @@ abstract class GlassScreen extends Screen {
             switchControl(x+155,y+4,HudStyle.compass[i]);
         }
         line(16,207,384);
-        quiet(16,213,67,"恢复默认",()->{Arrays.fill(HudStyle.compass,true);HudStyle.layout=HudLayout.DEFAULT;HudStyle.xaero=true;persist();});
+        secondary(16,213,72,"恢复默认",()->{Arrays.fill(HudStyle.compass,true);HudStyle.layout=HudLayout.DEFAULT;HudStyle.xaero=true;persist();});
         if(XaeroLink.available() && !hasNotice()){
             if(hit(115,213,179,25,()->{HudStyle.xaero=!HudStyle.xaero;persist();}))surface("milk",115,215,179,21);
             text("Xaero 地图对手",122,222,INK);
@@ -271,6 +294,7 @@ abstract class GlassScreen extends Screen {
     }
     void segment(int x,int y,int width,String[] names,int selected,java.util.function.IntConsumer choose){
         surface("well",x,y,width,22);
+        if(!HudStyle.simple)color("selection",x,y,width,22,ink(DIM),.24);
         String channel="segment"+x+"."+y+"."+width;
         double position=follow(channels.getOrDefault(channel,(double)selected),selected,25);
         channels.put(channel,position);
@@ -292,9 +316,19 @@ abstract class GlassScreen extends Screen {
         blend("ink","blue",x,215,w,22,tween("action",hover));
         center(label,x+w/2,222,HudStyle.foreground());
     }
-    void quiet(int x,int y,int width,String label,Runnable click){
-        boolean hover=hit(x-2,y,width+4,26,click);
-        if(hover)surface("milk",x-2,y+3,width+4,20);
+    // Show the full button before hover, including when using keyboard navigation.
+    void buttonFace(int x,int y,int w,int h,boolean hover){
+        double t=tween("button"+x+"."+y,hover);
+        boolean dark=HudStyle.isDark();
+        int base=HudStyle.simple?0x30363f:dark?0x32445b:0xf9fcff;
+        int edge=dark?0xc0d6ef:0x334f71;
+        int accent=ink(DEEP);
+        color("solid",x,y,w,h,mix(base,accent,t*.14),.78+.22*t);
+        color("selection",x,y,w,h,mix(edge,accent,t),.34+.55*t);
+    }
+    void secondary(int x,int y,int width,String label,Runnable click){
+        boolean hover=hit(x,y,width,26,click);
+        buttonFace(x,y+2,width,22,hover);
         center(label,x+width/2,y+9,hover?DEEP:INK);
     }
     void clickSound(){
@@ -303,6 +337,7 @@ abstract class GlassScreen extends Screen {
     GlassScreen(Component title){ super(title); }
     @Override public boolean isPauseScreen(){return false;}
     @Override protected void init(){
+        HudStyle.initialize(minecraft.gameDirectory.toPath());
         TEXTURES.computeIfAbsent(HudStyle.isDark()?"mist_pane":"pane",GlassScreen::loadSkin);
         previous=System.nanoTime();held=null;dragging=-1;repeats.clear();sliders.clear();
         layoutCanvas();
@@ -560,14 +595,14 @@ abstract class GlassScreen extends Screen {
     void pill(int x,int y,int w,int h,String label,Runnable click,boolean primary){
         boolean hover=hit(x,y,w,h,click);
         int inset=h>=25?3:1;
-        blend(primary?"ink":"milk",primary?"blue":"hot",x+2,y+inset,w-4,h-2*inset,tween("pill"+x+"."+y,hover));
+        if(primary)blend("ink","blue",x+2,y+inset,w-4,h-2*inset,tween("pill"+x+"."+y,hover));
+        else buttonFace(x+2,y+inset,w-4,h-2*inset,hover);
         center(crop(label,w-8),x+w/2,y+(h-8)/2,primary?HudStyle.foreground():INK);
     }
     void round(int x,int y,int size,String symbol,String desc,Runnable click){
         if(symbol.equals("plus") || symbol.equals("minus"))repeats.add(active.size());
         boolean hover=hit(x,y,size,size,click);
-        double v=tween("round"+x+"."+y,hover);
-        if(v>0)material("orb",x,y,size,size,v);
+        buttonFace(x,y,size,size,hover);
         int d=Math.max(3,(size-12)/2);icon(symbol,x+d,y+d,size-d*2);
     }
     private static final Identifier LOGO=Identifier.fromNamespaceAndPath("diversityhunter","textures/polaris.png");
@@ -767,8 +802,8 @@ abstract class GlassScreen extends Screen {
             color("selection",t.x,t.y,t.width,t.height,HudStyle.isDark()?0xe4f2ff:HudStyle.accent(),1);
         }
         if(held!=null && dragging<0 && inside){
-            int inset=held.y==212 && held.height==28?3:0;
-            color(held.width==held.height && held.width<=26?"swatch":"solid",held.x,held.y+inset,held.width,held.height-2*inset,
+            int inset=held.y==212 && held.height==28?3:held.height==26 && held.width>26?2:0;
+            color("solid",held.x,held.y+inset,held.width,held.height-2*inset,
                 HudStyle.isDark()?0xf1f8ff:0x0a1742,HudStyle.isDark()?.15:.14);
         }
         if(hasNotice()){

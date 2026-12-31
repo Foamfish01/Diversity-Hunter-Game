@@ -10,6 +10,8 @@ import net.minecraft.world.level.storage.LevelResource;
 final class Storage {
     private final Path world, config, recovery;
     private static final String TOKEN = System.getenv("DHG_ARENA_TOKEN");
+    private static final String KEEP_TOKEN = System.getenv("DHG_KEEP_WORLD_TOKEN");
+    private static final String RESET_TOKEN = System.getenv("DHG_RESET_WORLD_TOKEN");
     private final boolean dedicated;
     Kit hunters = Kit.HUNTER, runners = Kit.RUNNER;
     boolean rotate;
@@ -75,16 +77,36 @@ final class Storage {
         modes.forEach((id, mode) -> p.setProperty(id.toString(), mode.name()));
         write(recovery, p);
     }
+    boolean keepWorld() {
+        return dedicated && TOKEN == null && RESET_TOKEN == null && KEEP_TOKEN != null && KEEP_TOKEN.matches("[a-f0-9]{32}");
+    }
+    boolean resetWorld() {
+        return dedicated && TOKEN == null && KEEP_TOKEN == null && RESET_TOKEN != null
+            && RESET_TOKEN.matches("[a-f0-9]{32}") && Path.of("").toAbsolutePath().normalize().equals(world.getParent())
+            && !Files.isSymbolicLink(world) && !world.getFileName().toString().equalsIgnoreCase("backups");
+    }
+    boolean automatic() { return resetWorld() || keepWorld() || (rotate && managed()); }
+    String unavailable() {
+        if (!dedicated) return "单人和局域网世界不支持自动换图";
+        if (TOKEN!=null || KEEP_TOKEN!=null || RESET_TOKEN!=null) return "世界路径或启动标记不匹配";
+        return "未使用换图启动器";
+    }
     boolean managed() {
+        if (KEEP_TOKEN != null || RESET_TOKEN != null) return false;
         if (!dedicated || TOKEN == null || !TOKEN.matches("[a-f0-9]{32}")) return false;
         if (!world.equals(Path.of("dhg-arena-" + TOKEN).toAbsolutePath().normalize())) return false;
         try { return Files.readString(world.resolve(".dhg-owner")).trim().equals(TOKEN); }
         catch (IOException e) { return false; }
     }
-    boolean requestRestart() {
-        if (!managed()) return false;
+    boolean requestRestart(long seed) {
+        boolean keep = keepWorld();
+        boolean reset = resetWorld();
+        if (!keep && !reset && !(rotate && managed())) return false;
         try {
-            Files.writeString(world.resolve(".dhg-complete"), TOKEN, StandardOpenOption.CREATE_NEW);
+            if (reset) Files.writeString(Path.of(".dhg-reset-" + RESET_TOKEN),
+                RESET_TOKEN + "\n" + seed + "\n" + world.getFileName(), StandardOpenOption.CREATE_NEW);
+            else if (keep) Files.writeString(Path.of(".dhg-restart-" + KEEP_TOKEN), KEEP_TOKEN, StandardOpenOption.CREATE_NEW);
+            else Files.writeString(world.resolve(".dhg-complete"), TOKEN, StandardOpenOption.CREATE_NEW);
             return true;
         } catch (IOException e) { System.err.println(Brand.LOG + "Restart cancelled " + e); return false; }
     }

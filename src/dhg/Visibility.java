@@ -6,8 +6,9 @@ import net.minecraft.world.effect.MobEffects;
 /** Shared by the server feed, item compass and local entity radar. */
 public final class Visibility {
     private Visibility(){}
-    public static boolean hidden(Player p){
-        return !p.isAlive() || p.isSpectator() || p.isShiftKeyDown() || p.isCrouching()
+    public static boolean crouching(Player p){ return p.isShiftKeyDown() || p.isCrouching(); }
+    public static boolean hidden(Player p, boolean revealed){
+        return !p.isAlive() || p.isSpectator() || (!revealed && crouching(p))
             || p.isInvisible() || p.hasEffect(MobEffects.INVISIBILITY);
     }
 }

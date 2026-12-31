@@ -46,7 +46,7 @@ final class Tracker {
     private ServerPlayer opponent(ServerPlayer p, UUID id) {
         if (id == null) return null;
         var q = game.server.getPlayerList().getPlayer(id);
-        if (q == null || q.level() != p.level() || Visibility.hidden(q)) return null;
+        if (q == null || q.level() != p.level() || game.hidden(q)) return null;
         var other = game.match.team(p.getUUID()) == HUNTER ? RUNNER : HUNTER;
         return game.match.team(id) == other ? q : null;
     }
@@ -56,7 +56,7 @@ final class Tracker {
         var other = team == HUNTER ? RUNNER : HUNTER;
         // Only opening the paginated menu needs an ordered list.
         return game.players().stream().filter(q -> q.level() == p.level() && game.match.team(q.getUUID()) == other
-            && !Visibility.hidden(q)).sorted(Comparator.comparingDouble(q -> p.distanceToSqr(q))).toList();
+            && !game.hidden(q)).sorted(Comparator.comparingDouble(q -> p.distanceToSqr(q))).toList();
     }
     void lock(ServerPlayer p, String id) {
         if (id.equals("auto")) locks.remove(p.getUUID());

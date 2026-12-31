@@ -6,6 +6,9 @@ import java.util.stream.Collectors;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.PlayerChatMessage;
+import net.minecraft.network.protocol.game.*;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.*;
 import net.minecraft.server.permissions.Permissions;
@@ -35,8 +38,10 @@ public final class Game {
     private final Set<UUID> respawn = new HashSet<>();
     private final Set<UUID> pendingSpectators = new HashSet<>();
     private final Set<UUID> concealed = new HashSet<>();
+    final CrouchTimer crouch = new CrouchTimer();
+    boolean hidden(ServerPlayer p) { return Visibility.hidden(p, crouch.revealed(p.getUUID())); }
     private long tick;
-    private int restart = -1;
+    private final RestartTimer restart = new RestartTimer();
     private String result = "";
 
     private Game(MinecraftServer server) {
@@ -49,6 +54,36 @@ public final class Game {
     List<ServerPlayer> players() { return server.getPlayerList().getPlayers(); }
     int present(Match.Team team) {
         return (int)players().stream().filter(p -> match.selected(p.getUUID()) && match.team(p.getUUID()) == team).count();
+    }
+    String readiness() {
+        int total = 0, ready = 0;
+        StringJoiner waiting = new StringJoiner("、");
+        for (var player : players()) {
+            UUID id = player.getUUID();
+            if (match.team(id) == WATCH) continue;
+            total++;
+            if (match.ready(id)) ready++;
+            else waiting.add(player.getPlainTextName());
+        }
+        return "已准备 " + ready + "/" + total + "\n" + waiting;
+    }
+    void ready(ServerPlayer player, boolean value) {
+        if (restart.pending() || match.running()) throw new IllegalStateException("当前不能准备");
+        if (value) match.prepare(player.getUUID());
+        else {
+            match.unprepare(player.getUUID());
+            if (match.countingDown()) cancelCountdown(player.getPlainTextName() + " 取消了准备");
+        }
+        names.sync(this);
+    }
+    public static void leave(ServerPlayer player) {
+        Game game = GAMES.get(player.level().getServer());
+        if (game == null) return;
+        var id = player.getUUID();
+        game.match.unprepare(id);
+        game.crouch.forget(id);
+        if (game.match.countingDown() && game.match.team(id) != WATCH)
+            game.cancelCountdown(player.getPlainTextName() + " 已离线");
     }
     public ChatType.Bound teamMessage(ServerPlayer sender,ServerPlayer recipient,ChatType.Bound original) {
         if (!match.rules().teamChat()) return original;
@@ -79,7 +114,7 @@ public final class Game {
     void channelNotice(ServerPlayer player) {
         var team=match.channel(player.getUUID());
         boolean local=team!=null && match.rules().teamChat();
-        String label=local ? team.title+"频道  ·  /polaris all <消息> 发给全服" : "文字频道  ·  全服";
+        String label=local ? team.title+"频道  ·  /g <消息> 发给全服" : "文字频道  ·  全服";
         player.sendSystemMessage(Component.literal(label).withColor(0x79dfd2));
         var bridge=TeamVoice.active;
         if(team!=null && match.rules().teamVoice() && bridge!=null && !bridge.groupsEnabled())
@@ -88,8 +123,18 @@ public final class Game {
     private void say(String text) {
         server.getPlayerList().broadcastSystemMessage(Component.literal(Brand.NAME + "  ·  " + text).withColor(0x73F1D2), false);
     }
+    boolean restartPending() { return restart.pending(); }
+    void cancelRestart() {
+        if (!restart.pending()) return;
+        restart.cancel();
+        say("已取消本次重启，保留当前地图");
+    }
+    private String restartNotice() {
+        return "可留在服内自由活动。全员退出并连续空服 " + match.rules().restartSeconds()
+            + " 秒后" + (storage.keepWorld() ? "重启，保留当前地图" : storage.resetWorld() ? "停服备份并更换种子" : "重启并更换比赛地图") + "。有人回来会重新计时。";
+    }
     String status() {
-        if (restart >= 0) return "换图重启中  " + (restart/20+1) + " 秒";
+        if (restart.pending()) return result + "  ·  等待全员退出";
         return match.running() ? "比赛中   " + time() : result.isEmpty() ? "等待开局" : result;
     }
     String time() { return "%02d:%02d".formatted(match.seconds()/60, match.seconds()%60); }
@@ -112,20 +157,53 @@ public final class Game {
         if (match.rules().canTrack(team)) Tracker.ensure(p);
         if (initial || match.rules().gearOnRespawn()) (team == HUNTER ? storage.hunters : storage.runners).give(p);
     }
-    void start() {
-        if (restart >= 0) throw new IllegalStateException("服务器即将重启");
+    private Set<UUID> checkPlayers() {
+        if (restart.pending()) throw new IllegalStateException("本局已结束，正在等待全员退出后重启");
         for (var p : players()) {
             if (!p.isAlive()) throw new IllegalStateException("请等待玩家重生后开始");
             var team = match.team(p.getUUID());
             if (match.rules().canTrack(team) && p.getInventory().getFreeSlot() < 0 && !p.getInventory().contains(Tracker::compass))
                 throw new IllegalStateException(p.getPlainTextName() + " 需要腾出一个背包格");
         }
-        match.start(players().stream().map(ServerPlayer::getUUID).collect(Collectors.toSet()));
+        return players().stream().map(ServerPlayer::getUUID).collect(Collectors.toSet());
+    }
+    void beginCountdown(boolean force) {
+        match.beginCountdown(checkPlayers(), force);
+        panel.dismiss();
+        say((force ? "管理员已选择强制开始" : "全员已准备") + "，5 秒后正式开局");
+    }
+    void cancelCountdown(String reason) {
+        match.cancelCountdown();
+        panel.dismiss();
+        for (var p : players()) p.connection.send(new ClientboundClearTitlesPacket(true));
+        say(reason + "，倒计时已取消，请管理员重新开始");
+    }
+    private void countdownTick() {
+        int number = match.countdownTick();
+        if (number < 0) return;
+        if (number == 0) {
+            try { start(); }
+            catch (IllegalStateException e) { cancelCountdown(e.getMessage()); return; }
+        }
+        boolean go = number == 0;
+        for (var p : players()) {
+            p.connection.send(new ClientboundSetTitlesAnimationPacket(0, go ? 26 : 16, go ? 10 : 4));
+            p.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(go
+                ? match.goal().title : "即将开局").withColor(0xFFFFFF)));
+            p.connection.send(new ClientboundSetTitleTextPacket(Component.literal(go ? "开始！" : "" + number)
+                .withColor(go ? 0x73F1D2 : 0xFFDA76)));
+            p.connection.send(new ClientboundSoundPacket(go ? SoundEvents.NOTE_BLOCK_PLING : SoundEvents.NOTE_BLOCK_HAT,
+                SoundSource.PLAYERS, p.getX(), p.getY(), p.getZ(), 0.9f, go ? 1.5f : 1.0f, tick));
+        }
+    }
+    // The replay bridge hooks this method. Call it only when the clock reaches zero.
+    void start() {
+        match.start(checkPlayers());
         for (var p : players()) storage.modes.putIfAbsent(p.getUUID(), p.gameMode());
         try { storage.saveModes(); }
         catch (IllegalStateException e) { match.finish(); throw e; }
         syncVoice();
-        panel.invalidate();
+        panel.dismiss();
         dimensions.clear();
         respawn.clear();
         pendingSpectators.clear();
@@ -153,6 +231,7 @@ public final class Game {
             case CANCELLED -> "管理员已结束比赛";
         };
         result += "   " + time();
+        crouch.clear();
         match.finish();
         names.sync(this);
         syncVoice();
@@ -166,14 +245,14 @@ public final class Game {
         try { storage.saveModes(); }
         catch (IllegalStateException e) { say(e.getMessage()); }
         say(result);
-        if (outcome != Match.Result.CANCELLED && storage.rotate && storage.managed()) {
-            restart = match.rules().restartSeconds() * 20;
-            say(match.rules().restartSeconds() + " 秒后将重启并重新生成比赛地图");
-        }
+        restart.afterMatch(outcome, storage.automatic());
+        if (restart.pending()) say(restartNotice());
     }
     public void death(ServerPlayer p) {
         UUID id = p.getUUID();
         if (!match.running() || match.team(id) == WATCH) return;
+        panel.closeTeammates(p);
+        crouch.forget(id);
         var end = match.death(id);
         if (match.eliminated(id)) {
             respawn.remove(id);
@@ -217,6 +296,8 @@ public final class Game {
         if ((old==null || old.connection!=p.connection) && match.channel(id)!=null) channelNotice(p);
         if (!match.running()) {
             if (storage.modes.containsKey(id)) { restore(p); storage.saveModes(); }
+            if (restart.pending() && (old == null || old.connection != p.connection))
+                p.sendSystemMessage(Component.literal(result + "  ·  " + restartNotice()).withColor(0x73F1D2));
             return;
         }
         if (storage.modes.putIfAbsent(id, p.gameMode()) == null) storage.saveModes();
@@ -225,13 +306,15 @@ public final class Game {
         bar.addPlayer(p);
         if (respawn.remove(id)) give(p, false);
     }
+    public void tickRestart() {
+        if (!restart.pending() || !server.isRunning()) return;
+        // The live list also includes spectators, operators and players who joined after the win.
+        if (!restart.tick(players().isEmpty(), match.rules().restartSeconds())) return;
+        if (storage.requestRestart(server.overworld().getSeed())) server.halt(false);
+        else say("未能确认重启请求，已取消本次重启");
+    }
     public void tick() {
         tick++;
-        if (restart > 0 && restart % 20 == 0 && restart <= 100) say((restart / 20) + " 秒后换图");
-        if (restart > 0 && --restart == 0) {
-            if (storage.requestRestart()) server.halt(false);
-            else { restart = -1; say("未确认比赛地图归属，已取消换图"); }
-        }
         // Complete vanilla death processing first. The respawn replaces the player in the
         // online list, so it must happen before iterating it. joined() applies spectator mode.
         if (!pendingSpectators.isEmpty()) {
@@ -249,10 +332,12 @@ public final class Game {
         boolean changed = concealed.removeIf(id -> server.getPlayerList().getPlayer(id) == null);
         for (var player : players()) {
             UUID id = player.getUUID();
-            changed |= Visibility.hidden(player) ? concealed.add(id) : concealed.remove(id);
+            if (match.running()) changed |= crouch.sample(id, match.team(id) != WATCH && player.isAlive()
+                && !player.isSpectator() && Visibility.crouching(player), tick);
+            changed |= hidden(player) ? concealed.add(id) : concealed.remove(id);
         }
         if (tick % 5 == 0 || players().size() != online.size()) syncVoice();
-        if (!match.running() && tick % 10 != 0) {
+        if (!match.running() && !match.countingDown() && tick % 10 != 0) {
             if (changed || tick % 5 == 0) names.sync(this);
             return;
         }
@@ -260,6 +345,7 @@ public final class Game {
             if (server.getPlayerList().getPlayer(e.getKey()) != null) return false;
             bar.removePlayer(e.getValue());
             dimensions.remove(e.getKey());
+            crouch.forget(e.getKey());
             panel.forget(e.getKey());
             return true;
         });
@@ -282,6 +368,6 @@ public final class Game {
         if (match.running()) {
             finish(match.advance(online.keySet()));
             if (match.running() && tick % 20 == 0) updateBar();
-        }
+        } else if (match.countingDown()) countdownTick();
     }
 }

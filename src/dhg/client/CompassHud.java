@@ -77,7 +77,7 @@ public final class CompassHud extends GlassScreen {
         live=rows[0].equals("1"+dimension);
         if(!live && !rows[0].equals("0"+dimension))return;
         for(int i=1;i<rows.length;i++){
-            if(rows[i].startsWith("@"))continue;
+            if(rows[i].startsWith("@") || rows[i].startsWith("!"))continue;
             var parts=rows[i].split(":",3);
             if(parts.length!=3 || parts[0].length()>32)continue;
             String name=parts[0];
@@ -226,7 +226,7 @@ public final class CompassHud extends GlassScreen {
             if(visible && info!=null){
                 var player=mc.level.getPlayerByUUID(info.getProfile().id());
                 if(player!=null){
-                    if(dhg.Visibility.hidden(player)){mark.opacity=0;continue;}
+                    if(TeamNames.hidden(player)){mark.opacity=0;continue;}
                     double dx=player.getX()-mc.player.getX(),dz=player.getZ()-mc.player.getZ();
                     if(dx*dx+dz*dz>.01)target=Math.toDegrees(Math.atan2(dx,-dz));
                 }

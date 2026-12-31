@@ -15,10 +15,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(KeyboardHandler.class)
 abstract class HotkeyHook {
     @org.spongepowered.asm.mixin.Unique private boolean dhg$warmed;
+    @org.spongepowered.asm.mixin.Unique private boolean dhg$configured;
 
     // Stage textures and item names over several frames after entering the first world.
     @Inject(method="tick", at=@At("TAIL"))
     private void dhg$prepare(CallbackInfo ci) {
+        if (!dhg$configured) {
+            dhg.client.HudStyle.initialize(Minecraft.getInstance().gameDirectory.toPath());
+            dhg$configured=true;
+        }
         if (Minecraft.getInstance().player != null) dhg.client.XaeroLink.init();
         if (!dhg$warmed && Minecraft.getInstance().player != null)
             dhg$warmed = HunterHud.warmAssets();
@@ -46,6 +51,18 @@ abstract class HotkeyHook {
 
 @Mixin(ClientCommonPacketListenerImpl.class)
 abstract class HudHook {
+    @Inject(method="handleClearDialog", at=@At("HEAD"))
+    private void dhg$close(net.minecraft.network.protocol.common.ClientboundClearDialogPacket packet, CallbackInfo ci) {
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            if ((Object)this != mc.getConnection()) return;
+            // #if 2
+            if (mc.gui.screen() instanceof HunterHud hud) hud.onClose();
+            // #else
+            if (mc.screen instanceof HunterHud hud) hud.onClose();
+            // #end
+        });
+    }
     @Inject(method="handleShowDialog", at=@At("HEAD"), cancellable=true)
     private void dhg$hud(ClientboundShowDialogPacket packet, CallbackInfo ci) {
         if (!(packet.dialog().value() instanceof MultiActionDialog page) || !HunterHud.accepts(page)) return;
@@ -54,8 +71,10 @@ abstract class HudHook {
         mc.execute(() -> {
             if (mc.player != null && (Object)this == mc.getConnection()) {
                 // #if 2
+                if (HunterHud.applyUpdate(mc.gui.screen(),page)) return;
                 mc.gui.setScreen(new HunterHud(page));
                 // #else
+                if (HunterHud.applyUpdate(mc.screen,page)) return;
                 mc.setScreen(new HunterHud(page));
                 // #end
             }
@@ -98,7 +117,7 @@ abstract class XaeroRadarHook {
         var entities=level.entitiesForRendering();
         if(level.getScoreboard().getPlayerTeam("dhg_bearings")==null)return entities;
         return com.google.common.collect.Iterables.filter(entities,
-            entity->!(entity instanceof net.minecraft.world.entity.player.Player p) || !dhg.Visibility.hidden(p));
+            entity->!(entity instanceof net.minecraft.world.entity.player.Player p) || !dhg.client.TeamNames.hidden(p));
     }
 }
 

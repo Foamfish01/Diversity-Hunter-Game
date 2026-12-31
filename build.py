@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT/'versions.json').read_bytes())
 CACHE = Path(os.getenv('DHG_CACHE', ROOT/'build/cache')).resolve()
 DIST = ROOT/'dist'
-VERSION = '0.2.0-preview.7-voice.1'
+VERSION = '0.2.0-preview.7-voice.1+team.3'
 ID = 'diversityhunter'
 NAME = 'Polaris Manhunt'
 ARTIFACT = NAME.replace(' ', '')
@@ -80,8 +80,9 @@ def manifest(loader, version):
             'icon':ICON,
             'entrypoints':{'voicechat':['dhg.voice.PolarisVoicePlugin'],'modmenu':['dhg.client.ModMenuIntegration']},
             'contact':{'homepage':'https://github.com/Foamfish01/Diversity-Hunter-Game',
+                       'sources':'https://github.com/Foamfish01/Diversity-Hunter-Game',
                        'issues':'https://github.com/Foamfish01/Diversity-Hunter-Game/issues'},
-            'suggests':{'voicechat':'2.6.x'},
+            'suggests':{'voicechat':'2.6.x','modmenu':'*'},
             'depends':{'minecraft':'='+version,'fabricloader':'>=0.18.4','java':'>=25'}},indent=2)
     else:
         neo = loader=='neoforge'
@@ -120,7 +121,8 @@ def build(version):
         entries = {k:v.encode() for k,v in manifest(loader,version).items()}
         resources = ROOT/'resources'
         for f in (resources/'assets').rglob('*'):
-            if f.is_file() and f.suffix in {'.png', '.ttf', '.txt'}:
+            if f.is_file() and (f.suffix in {'.png', '.ttf', '.txt'} or
+                                loader=='fabric' and f.parent.name=='lang' and f.suffix=='.json'):
                 entries[f.relative_to(resources).as_posix()] = f.read_bytes()
         for f in classes.rglob('*.class'):
             if loader!='fabric' and f.name=='ModMenuIntegration.class': continue

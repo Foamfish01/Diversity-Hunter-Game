@@ -3,14 +3,18 @@ package dhg;
 import java.util.*;
 import java.util.function.Consumer;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.contents.objects.PlayerSprite;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.dialog.*;
 import net.minecraft.server.dialog.action.CustomAll;
 import net.minecraft.server.dialog.body.*;
 import net.minecraft.server.dialog.input.*;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.component.ResolvableProfile;
 import static dhg.Match.Team.*;
 
 /** Both surfaces use the vanilla dialog packet. The server owns each single-use action. */
@@ -22,7 +26,21 @@ final class Panel {
     private long serial;
 
     Panel(Game game) { this.game = game; }
-    void invalidate() { pages.clear(); }
+    void invalidate() {
+        for (var page : pages.values()) if (page.squad != null) page.clear();
+        pages.clear();
+    }
+    void closeTeammates(ServerPlayer p) {
+        var page = pages.get(p.getUUID());
+        if (page != null && page.squad != null) {
+            pages.remove(p.getUUID());
+            page.clear();
+        }
+    }
+    void dismiss() {
+        for (var page : pages.values()) page.clear();
+        pages.clear();
+    }
     void forget(UUID id) { pages.remove(id); hudPlayers.remove(id); }
     boolean prefersHud(ServerPlayer p) { return hudPlayers.contains(p.getUUID()); }
 
@@ -37,8 +55,11 @@ final class Panel {
         final List<Input> inputs = new ArrayList<>();
         final Map<String,Option> routes = new HashMap<>();
         final String prefix = "v" + (++serial) + "/";
+        Teammates squad;
+        int lastPoll;
         Page(ServerPlayer p, boolean hud, String title) { this.p = p; this.hud = hud; this.title = title; }
-        void line(String value, int color) { body.add(new PlainMessage(text(value, color), 306)); }
+        void line(Component value) { body.add(new PlainMessage(value, 306)); }
+        void line(String value, int color) { line(text(value, color)); }
         void input(String key, String label, String value, int max) {
             inputs.add(new Input(key, new TextInput(290, text(label, WHITE), true, value, max, Optional.empty())));
         }
@@ -52,20 +73,42 @@ final class Panel {
         void link(String label, int color, Runnable run) { option(label, color, false, data -> run.run()); }
         void op(String label, int color, Runnable run) { option(label, color, true, data -> run.run()); }
         void back() { link("返回大厅", WHITE, () -> home(p, hud, "")); }
-        MultiActionDialog build() {
-            var common = new CommonDialogData(text(title, JADE), hud ? Optional.of(Component.literal("dhg:hud")) : Optional.empty(),
+        void clear() {
+            p.connection.send(net.minecraft.network.protocol.common.ClientboundClearDialogPacket.INSTANCE);
+        }
+        MultiActionDialog build(boolean update) {
+            // Older clients should show the vanilla buttons instead of hiding new lobby actions.
+            boolean lobby = !game.match.running() && (title.equals(Brand.NAME) || title.equals("强制开始")
+                || title.startsWith("在线名单") || title.equals("确认开局") || title.endsWith("阵营预览"));
+            String marker = update ? "dhg:team_sync" : squad != null ? "dhg:team" : lobby ? "dhg:ready" : "dhg:hud";
+            var common = new CommonDialogData(text(title, JADE), hud ? Optional.of(Component.literal(marker)) : Optional.empty(),
                 true, false, DialogAction.CLOSE, List.copyOf(body), List.copyOf(inputs));
             return new MultiActionDialog(common, List.copyOf(buttons), Optional.empty(), 2);
         }
         void open() {
             pages.put(p.getUUID(), this);
             if (hud) hudPlayers.add(p.getUUID()); else hudPlayers.remove(p.getUUID());
-            p.openDialog(Holder.direct(build()));
+            p.openDialog(Holder.direct(build(false)));
+        }
+        void poll() {
+            if (!Teammates.allowed(game,p)) { closeTeammates(p); return; }
+            int now = game.server.getTickCount();
+            if (now - lastPoll < 10) return;
+            lastPoll = now;
+            body.clear();
+            squad.snapshot(game,p,true,this::line);
+            p.openDialog(Holder.direct(build(true)));
         }
     }
     void click(ServerPlayer p, String path, CompoundTag data) {
         Page page = pages.get(p.getUUID());
-        if (page == null || page.p != p || !page.routes.containsKey(path)) return;
+        if (page == null || page.p != p) return;
+        // Polls can only read the current server-selected page. They never consume a click.
+        if (page.hud && page.squad != null && path.equals(page.prefix+"sync")) {
+            page.poll();
+            return;
+        }
+        if (!page.routes.containsKey(path)) return;
         pages.remove(p.getUUID());
         var option = page.routes.get(path);
         if (option.admin && !Game.admin(p)) { home(p, page.hud, "需要管理员权限"); return; }
@@ -74,6 +117,16 @@ final class Panel {
     }
 
     void home(ServerPlayer p, boolean hud, String notice) {
+        if (game.match.countingDown()) {
+            var countdown = new Page(p, false, "开局倒计时");
+            countdown.line("取消准备将中止倒计时", GOLD);
+            if (game.match.ready(p.getUUID()))
+                countdown.link("取消准备", WHITE, () -> game.ready(p, false));
+            countdown.op("取消倒计时", CORAL, () -> game.cancelCountdown("管理员取消了开局"));
+            countdown.link("返回游戏", WHITE, () -> {});
+            countdown.open();
+            return;
+        }
         Page ui = new Page(p, hud, Brand.NAME);
         var m = game.match;
         var id = p.getUUID();
@@ -82,6 +135,10 @@ final class Panel {
         String lives = m.running() && t != WATCH ? (m.lives(id) == -1 ? " · 无限生命" : " · 剩余 " + m.lives(id) + " 命") : "";
         ui.line(game.status() + "    /    " + name + lives, JADE);
         ui.line("目标   " + m.goal().title + "   ·   " + m.rules().requirement() + "达成", WHITE);
+        if (!m.running() && !game.restartPending()) {
+            var progress = game.readiness().split("\\n", 2);
+            ui.line(progress[0], JADE);
+        }
         if (notice != null && !notice.isBlank()) ui.line(notice, GOLD);
         if (!m.running()) {
             for (var team : Match.Team.values()) {
@@ -95,48 +152,129 @@ final class Panel {
             ui.op("猎人装备与效果", CORAL, () -> kit(p, hud, true, game.storage.hunters, ""));
             ui.op("逃生者装备与效果", JADE, () -> kit(p, hud, false, game.storage.runners, ""));
             ui.op("赛后换图", WHITE, () -> rotate(p, hud));
-            ui.op("开始比赛", JADE, () -> confirm(p, hud, true));
+            if (!game.restartPending()) {
+                ui.op("开始比赛", JADE, () -> confirm(p, hud, true, false));
+                ui.op("强制开始", CORAL, () -> confirm(p, hud, true, true));
+                if (t != WATCH) {
+                    boolean prepare = !m.ready(id);
+                    ui.link(prepare ? "准备" : "取消准备", prepare ? JADE : WHITE, () -> {
+                        game.ready(p, prepare);
+                        home(p, hud, "");
+                    });
+                }
+            }
             if (!Game.admin(p)) ui.link("查看规则", GOLD, () -> rules(p, hud));
+            // Existing HUD clients route by label. Only the vanilla dialog shows it directly.
+            if (t != WATCH) ui.link(hud ? "本队装备与队友" : "预览", WHITE, () -> preview(p, hud, 0, 0));
         } else {
             if (m.rules().canTrack(t)) ui.link("追踪对手", JADE, () -> targets(p, hud, 0));
             ui.link("比赛名单", WHITE, () -> roster(p, hud, 0));
             ui.link("本局规则", WHITE, () -> rules(p, hud));
-            ui.op("结束比赛", CORAL, () -> confirm(p, hud, false));
+            ui.op("结束比赛", CORAL, () -> confirm(p, hud, false, false));
+            if (Teammates.allowed(game,p)) ui.link("队友", JADE, () -> teammates(p,hud,0,null));
         }
         ui.open();
     }
+    private void teammates(ServerPlayer p, boolean hud, int page, UUID selected) {
+        if (!Teammates.allowed(game,p)) { home(p,hud,""); return; }
+        var view = Teammates.open(game,p,page,selected);
+        var ui = new Page(p,hud,"队友");
+        ui.squad = view;
+        ui.lastPoll = game.server.getTickCount();
+        view.snapshot(game,p,hud,ui::line);
+        for (var member : view.members())
+            ui.link(member.name(), WHITE, () -> teammates(p,hud,view.index(),member.id()));
+        if (view.index()>0) ui.link("上一页",WHITE,()->teammates(p,hud,view.index()-1,null));
+        if (view.index()<view.last()) ui.link("下一页",WHITE,()->teammates(p,hud,view.index()+1,null));
+        ui.link("刷新",WHITE,()->teammates(p,hud,view.index(),view.selected()));
+        ui.link("返回比赛",WHITE,()->home(p,hud,""));
+        ui.open();
+    }
+    private static Component previewRow(Component label, String detail, Identifier id, int color) {
+        return label.copy().append("    " + detail).withColor(color).withStyle(style ->
+            style.withHoverEvent(new HoverEvent.ShowText(Component.literal(id.toString()))));
+    }
+    private void preview(ServerPlayer p, boolean hud, int gearPage, int memberPage) {
+        // Resolve the requesting player's own team again on every page. Never accept a kit or team from the client.
+        var team = game.match.team(p.getUUID());
+        if (team == WATCH || game.match.running() || game.match.countingDown())
+            throw new IllegalStateException("请在大厅选择参赛阵营");
+        var kit = team == HUNTER ? game.storage.hunters : game.storage.runners;
+        var items = kit.stacks();
+        var effects = kit.buffs();
+        var rows = new ArrayList<Component>();
+        for (var stack : items)
+            rows.add(previewRow(stack.getHoverName(), "× " + stack.getCount(),
+                BuiltInRegistries.ITEM.getKey(stack.getItem()), WHITE));
+        for (var effect : effects) {
+            var type = effect.getEffect().value();
+            rows.add(previewRow(type.getDisplayName(), (effect.getAmplifier()+1) + " 级 · " + (effect.getDuration()/20) + " 秒",
+                BuiltInRegistries.MOB_EFFECT.getKey(type), JADE));
+        }
+        var members = game.players().stream().filter(q -> game.match.team(q.getUUID()) == team)
+            .sorted(Comparator.comparing((ServerPlayer q) -> q != p).thenComparing(ServerPlayer::getPlainTextName)).toList();
+        int gearLast = Math.max(0, (rows.size()-1)/5), memberLast = Math.max(0, (members.size()-1)/5);
+        int g = Math.clamp(gearPage, 0, gearLast), m = Math.clamp(memberPage, 0, memberLast);
+        var ui = new Page(p, hud, team.title + " · 阵营预览");
+        ui.line("物品 " + items.size() + " · 效果 " + effects.size() + (gearLast > 0 ? "    " + (g+1) + "/" + (gearLast+1) : ""), JADE);
+        for (var row : rows.subList(g*5, Math.min(g*5+5, rows.size()))) ui.line(row);
+        if (rows.isEmpty()) ui.line("无初始物品或效果", WHITE);
+        ui.line("本队在线 " + members.size() + " 人" + (memberLast > 0 ? "    " + (m+1) + "/" + (memberLast+1) : ""), JADE);
+        for (var q : members.subList(m*5, Math.min(m*5+5, members.size()))) {
+            var face = new PlayerSprite(ResolvableProfile.createUnresolved(q.getUUID()), true);
+            ui.line(Component.object(face, Component.empty()).append("  " + q.getPlainTextName()));
+        }
+        if (g > 0) ui.link("上一页装备", WHITE, () -> preview(p, hud, g-1, m));
+        if (g < gearLast) ui.link("下一页装备", WHITE, () -> preview(p, hud, g+1, m));
+        if (m > 0) ui.link("上一页队友", WHITE, () -> preview(p, hud, g, m-1));
+        if (m < memberLast) ui.link("下一页队友", WHITE, () -> preview(p, hud, g, m+1));
+        ui.back();
+        ui.open();
+    }
     private void roster(ServerPlayer p, boolean hud, int page) {
-        var all = game.players();
+        var m = game.match;
+        boolean lobby = !m.running() && !game.restartPending();
+        var all = new ArrayList<>(game.players());
+        if (lobby) all.sort(Comparator.comparingInt(q ->
+            m.team(q.getUUID()) == WATCH ? 2 : m.ready(q.getUUID()) ? 1 : 0));
         int last = Math.max(0, (all.size()-1)/8);
         page = Math.min(page, last);
         int index = page;
         var ui = new Page(p, hud, "在线名单  " + (page+1) + " / " + (last+1));
         for (var q : all.subList(page*8, Math.min(page*8+8, all.size()))) {
-            var m = game.match;
             var t = m.team(q.getUUID());
             String role = m.running() || m.selected(q.getUUID()) ? t.title : "未选队";
-            ui.line(role + "    " + q.getPlainTextName(), t == HUNTER ? 0xFF5555 : t == RUNNER ? 0x5585FF : WHITE);
+            String state = lobby && t != WATCH ? (m.ready(q.getUUID()) ? "    已准备" : "    未准备") : "";
+            ui.line(role + "    " + q.getPlainTextName() + state, t == HUNTER ? 0xFF5555 : t == RUNNER ? 0x5585FF : WHITE);
         }
         if (page > 0) ui.link("上一页", WHITE, () -> roster(p, hud, index-1));
         if (page < last) ui.link("下一页", WHITE, () -> roster(p, hud, index+1));
         ui.back();
         ui.open();
     }
-    private void confirm(ServerPlayer p, boolean hud, boolean start) {
-        var ui = new Page(p, hud, start ? "确认开局" : "结束比赛");
+    private void confirm(ServerPlayer p, boolean hud, boolean start, boolean force) {
+        var ui = new Page(p, hud, force ? "强制开始" : start ? "确认开局" : "结束比赛");
         if (start) {
+            var progress = game.readiness().split("\\n", 2);
+            if (!force && !progress[1].isEmpty()) {
+                home(p, hud, "有人未准备");
+                return;
+            }
             ui.line("猎人 " + game.present(HUNTER) + "   /   逃生者 " + game.present(RUNNER) + "   /   " + game.match.goal().title + " · " + game.match.rules().requirement(), JADE);
-            ui.line("未选队者观战，保留原背包。", WHITE);
-            if (game.storage.rotate && game.storage.managed()) ui.line("自然结算后将永久删除本局地图并重启。", CORAL);
+            ui.line(progress[0] + (force ? "   跳过准备检查 · 倒计时 5 秒" : "   倒计时 5 秒"), force ? CORAL : WHITE);
+            if (game.storage.resetWorld()) ui.line("决出胜负并全员退出后，备份世界并更换种子。", WHITE);
+            else if (game.storage.keepWorld()) ui.line("决出胜负并全员退出后重启，保留地图。", WHITE);
+            else if (game.storage.rotate && game.storage.managed()) ui.line("决出胜负并全员退出后重启，永久删除本局地图。", CORAL);
         } else ui.line("不判胜负，保留地图。", GOLD);
         ui.back();
-        ui.op(start ? "确认开始" : "确认结束", start ? JADE : CORAL, () -> {
-            if (start) game.start(); else game.finish(Match.Result.CANCELLED);
+        ui.op(force ? "确认强制开始" : start ? "确认开始" : "确认结束", start && !force ? JADE : CORAL, () -> {
+            if (start) game.beginCountdown(force); else game.finish(Match.Result.CANCELLED);
         });
         ui.open();
     }
     private void save(ServerPlayer p, boolean hud, Match.Goal goal, Kit h, Kit r, boolean rotate, Rules rules) {
         game.storage.configure(game.match, goal, h, r, rotate, rules);
+        if (!game.storage.automatic()) game.cancelRestart();
         home(p, hud, "");
     }
     private void goals(ServerPlayer p, boolean hud) {
@@ -289,16 +427,29 @@ final class Panel {
     }
     private void rotate(ServerPlayer p, boolean hud) {
         var s = game.storage;
-        var ui = new Page(p, hud, "赛后换图");
-        if (!s.managed()) {
-            ui.line("当前地图受保护，未启用换图。", GOLD);
-            ui.line("独立服务器请通过随包的 arena.py 启动比赛世界。", WHITE);
+        // Older HUDs hard-code the delete-world controls. Use a vanilla dialog for keep-world mode.
+        var ui = new Page(p, hud && !s.keepWorld(), "赛后换图");
+        if (s.keepWorld() || s.resetWorld()) {
+            var r = game.match.rules();
+            ui.line(s.resetWorld()?"自动换图  ·  已开启":"赛后重启  ·  保留当前地图", JADE);
+            if (s.resetWorld()) ui.line("备份世界为 ZIP，使用新种子重启", WHITE);
+            ui.line("全员退出后计时，有人回来会重新计时。", WHITE);
+            ui.input("delay", "空服等待时间（5 至 300 秒）", "" + r.restartSeconds(), 3);
+            ui.option("保存倒计时", JADE, true, data ->
+                save(p, hud, game.match.goal(), s.hunters, s.runners, s.rotate, delay(r, num(data, "delay"))));
+            if (game.restartPending()) ui.op("取消本次重启", GOLD, () -> {
+                game.cancelRestart();
+                home(p, hud, "");
+            });
+        } else if (!s.managed()) {
+            ui.line(s.unavailable(), GOLD);
+            ui.line("独立服启动命令前加 python arena.py --reset-world --", WHITE);
         } else {
             ui.line("自动换图  " + (s.rotate ? "已开启" : "已关闭"), JADE);
             var r = game.match.rules();
-            ui.line("自然结算后关服，永久删除本局比赛世界。", CORAL);
-            ui.input("delay", "重启倒计时（5 至 300 秒）", "" + r.restartSeconds(), 3);
-            ui.line("随后以新种子开服。手动结束会保留地图。", WHITE);
+            ui.line("换图会永久删除比赛世界。手动结束保留地图。", CORAL);
+            ui.input("delay", "空服等待时间（5 至 300 秒）", "" + r.restartSeconds(), 3);
+            ui.line("决出胜负且全员退出后计时，有人回来会重新计时。", WHITE);
             boolean enable = !s.rotate;
             ui.option(enable ? "确认启用换图" : "关闭换图", enable ? CORAL : WHITE, true,
                 data -> save(p, hud, game.match.goal(), s.hunters, s.runners, enable,

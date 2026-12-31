@@ -12,7 +12,7 @@ public final class TrackingFrameTest {
         checks++;
     }
     private static Point point(int n, Match.Team role, boolean visible, double x, double y, double z) {
-        return new Point(new UUID(0,n), "Player" + n, role, x, y, z, visible);
+        return new Point(new UUID(0,n), "Player" + n, role, x, y, z, visible, false);
     }
     private static double squared(Point a, Point b) {
         double x = a.x()-b.x(), y = a.y()-b.y(), z = a.z()-b.z();
@@ -69,6 +69,31 @@ public final class TrackingFrameTest {
         check(next.sight(h.id()).nearby()==0 && next.sight(h.id()).feed().endsWith(":-65:66:-1"));
         var off = new Rules(0,1,90,1,0,64,15,Rules.Tracking.OFF,false);
         check(TrackingFrame.capture(frame,pair,true,off,7).sight(h.id()).feed().equals("1:7"));
+        var timer=new CrouchTimer();
+        for(int i=0;i<1300;i++){
+            timer.sample(r.id(),true,30+i);
+            timer.sample(t.id(),i>=5,30+i);
+            check(timer.revealed(r.id())==(i>=600 && i<660 || i>=1200 && i<1260));
+            check(timer.revealed(t.id())==(i>=605 && i<665 || i>=1205 && i<1265));
+        }
+        timer.sample(r.id(),false,1330);
+        timer.sample(r.id(),true,1331);
+        check(!timer.sample(r.id(),true,1930) && !timer.revealed(r.id()));
+        check(timer.sample(r.id(),true,1931) && timer.revealed(r.id()));
+        check(timer.forget(r.id()) && !timer.revealed(r.id()));
+        timer.clear();
+        timer.sample(t.id(),true,1835);
+        check(!timer.revealed(t.id()));
+        var pulse=new Point(r.id(),r.name(),RUNNER,-64,65,0,true,true);
+        var broadcast=List.of(h,pulse,t);
+        var pulseFrame=TrackingFrame.capture(frame,broadcast,true,Rules.DEFAULT,7);
+        check(pulseFrame.sight(h.id()).feed().contains(",@"+r.id()+":-64:65:0,!"+r.id()));
+        check(pulseFrame.sight(t.id()).feed().contains(",!"+r.id()) && !pulseFrame.sight(t.id()).feed().contains(",@"+r.id()));
+        check(!pulseFrame.sight(r.id()).feed().contains(",!"+r.id()));
+        check(TrackingFrame.capture(pulseFrame,broadcast,true,off,7).sight(h.id()).feed().equals("1:7"));
+        check(!TrackingFrame.capture(pulseFrame,broadcast,false,off,7).sight(t.id()).feed().contains(",!"));
+        var invisible=new Point(r.id(),r.name(),RUNNER,-64,65,0,false,true);
+        check(TrackingFrame.capture(pulseFrame,List.of(h,invisible),true,Rules.DEFAULT,7).sight(h.id()).feed().equals("1:7"));
         var random = new Random(31);
         var crowd = new ArrayList<Point>();
         for (int i=0; i<100; i++)

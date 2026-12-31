@@ -149,7 +149,7 @@ public final class XaeroLink {
             var info=mc.getConnection().getPlayerInfo(point.id);
             if(info==null || TeamNames.role(info.getProfile().name())!=3-own)continue;
             var entity=mc.level.getPlayerByUUID(point.id);
-            if(entity!=null && dhg.Visibility.hidden(entity))continue;
+            if(entity!=null && TeamNames.hidden(entity))continue;
             visible.add(point);
         }
         return visible;

@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 import sys, unittest, tempfile, subprocess, os, json, zipfile, tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,32 @@ class ArenaTests(unittest.TestCase):
         with self.assertRaises(RuntimeError): arena.verify(self.root,'../world')
         self.assertTrue(self.world.exists())
 
+    def test_keep_world_restarts_only_on_clean_request(self):
+        command = ['java','-jar','server.jar','nogui']
+        tokens = []
+        def run(cmd, *, env):
+            self.assertEqual(command, cmd)
+            token = env['DHG_KEEP_WORLD_TOKEN']
+            self.assertNotIn(token, tokens)
+            tokens.append(token)
+            if len(tokens) == 1:
+                (self.root / ('.dhg-restart-' + token)).write_text(token)
+            return subprocess.CompletedProcess(cmd, 0)
+        with patch.object(arena.subprocess, 'run', run):
+            self.assertEqual(arena.keep_world_server(self.root, command), 0)
+        self.assertEqual(len(tokens), 2)
+        self.assertFalse(list(self.root.glob('.dhg-restart-*')))
+        self.assertEqual(arena.arena(self.root), (self.world, self.token))
+
+    def test_keep_world_no_retry_on_crash(self):
+        def crash(cmd, *, env):
+            token = env['DHG_KEEP_WORLD_TOKEN']
+            (self.root / ('.dhg-restart-' + token)).write_text(token)
+            return subprocess.CompletedProcess(cmd, 1)
+        with patch.object(arena.subprocess, 'run', side_effect=crash) as run:
+            self.assertEqual(arena.keep_world_server(self.root, ['java']), 1)
+            run.assert_called_once()
+
     def test_link(self):
         try: (self.world/'escape').symlink_to(self.original, target_is_directory=True)
         except OSError:
@@ -47,6 +74,78 @@ class ArenaTests(unittest.TestCase):
                             '-Target',self.original],check=True)
         (self.world/arena.DONE).write_text(self.token)
         with self.assertRaises(RuntimeError): arena.retire(self.root,self.token,0)
+
+
+class WorldResetTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.world = self.root / 'world'
+        (self.world/'players').mkdir(parents=True)
+        (self.world/'level.dat').write_bytes(b'level data')
+        (self.world/'players'/'player.dat').write_bytes(b'gear and stats')
+        self.props = self.root / 'server.properties'
+        self.settings = b'level-name=world\r\nlevel-seed=fixed\r\nmotd=keep me\r\n'
+        self.props.write_bytes(self.settings)
+        self.token = 'a'*32
+        self.marker = self.root / ('.dhg-reset-'+self.token)
+        self.marker.write_text(self.token+'\n123\nworld', encoding='utf-8')
+
+    def intact(self):
+        self.assertEqual((self.world/'level.dat').read_bytes(), b'level data')
+        self.assertEqual(self.props.read_bytes(),self.settings)
+        self.assertTrue(self.marker.exists())
+
+    def test_archive_before_new_seed(self):
+        with patch.object(arena.secrets,'randbits',side_effect=[123,123+2**48,456]):
+            backup = arena.reset_world(self.root,self.marker,self.token)
+        self.assertFalse(self.world.exists())
+        self.assertEqual(self.props.read_bytes(),self.settings.replace(b'fixed',b'456'))
+        self.assertFalse(self.marker.exists())
+        with zipfile.ZipFile(backup) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read('world/level.dat'), b'level data')
+            self.assertEqual(archive.read('world/players/player.dat'), b'gear and stats')
+            self.assertIn(b'123',archive.comment)
+
+    def test_no_restart_on_stop_or_crash(self):
+        for code in (0,1):
+            def run(cmd, *, env):
+                if code:
+                    token = env['DHG_RESET_WORLD_TOKEN']
+                    (self.root/('.dhg-reset-'+token)).write_text(token+'\n123\nworld')
+                return subprocess.CompletedProcess(cmd,code)
+            with patch.object(arena.subprocess,'run',side_effect=run) as call:
+                self.assertEqual(arena.reset_world_server(self.root,['java']),code)
+                call.assert_called_once()
+            self.intact()
+
+    def test_failed_backup_or_config_write_preserves_original(self):
+        for failure in (patch.object(zipfile.ZipFile,'write',side_effect=OSError('disk full')),
+                        patch.object(zipfile.ZipFile,'testzip',return_value='world/level.dat'),
+                        patch.object(arena,'replace_properties',side_effect=OSError('read only'))):
+            with failure, self.assertRaises((RuntimeError,OSError)):
+                arena.reset_world(self.root,self.marker,self.token)
+            self.intact()
+            self.assertFalse(list((self.root/'backups').glob('*.partial')))
+
+    def test_wrong_world_or_token(self):
+        for request in ('b'*32+'\n123\nworld',self.token+'\n123\n../world',self.token+'\n123\nother'):
+            self.marker.write_text(request)
+            with self.assertRaises(RuntimeError):
+                arena.reset_world(self.root,self.marker,self.token)
+            self.intact()
+
+    def test_link_in_world(self):
+        try: (self.world/'escape').symlink_to(self.root,target_is_directory=True)
+        except OSError:
+            if os.name != 'nt': raise
+            subprocess.run(['pwsh.exe','-NoLogo','-NoProfile','-NonInteractive','-File',
+                            ROOT/'tests/junction.ps1','-Location',self.world/'escape','-Target',self.root],check=True)
+        with self.assertRaises(RuntimeError):
+            arena.reset_world(self.root,self.marker,self.token)
+        self.intact()
 
 
 class Packages(unittest.TestCase):
@@ -65,6 +164,10 @@ class Packages(unittest.TestCase):
                     self.assertIn('TeamChatHook',mixins['mixins'])
                     self.assertFalse(any(n.startswith('de/maxhenkel/') for n in jar.namelist()))
                     self.assertEqual('dhg/client/ModMenuIntegration.class' in jar.namelist(),loader=='fabric')
+                    self.assertIn('dhg/client/ClientConfig.class',jar.namelist())
+                    self.assertIn('dhg/Teammates.class',jar.namelist())
+                    self.assertIn('dhg/CrouchTimer.class',jar.namelist())
+                    self.assertIn('dhg/client/TeammateHud.class',jar.namelist())
                     if loader == 'fabric':
                         metadata=json.loads(jar.read('fabric.mod.json'))
                         self.assertEqual(metadata['entrypoints']['voicechat'],['dhg.voice.PolarisVoicePlugin'])
@@ -74,6 +177,11 @@ class Packages(unittest.TestCase):
                         icon=metadata['icon']
                         description=metadata['description']
                         self.assertEqual(metadata['entrypoints']['modmenu'],['dhg.client.ModMenuIntegration'])
+                        self.assertNotIn('modmenu',metadata['depends'])
+                        for lang in ('zh_cn','en_us'):
+                            labels=json.loads(jar.read(f'assets/diversityhunter/lang/{lang}.json'))
+                            self.assertIn(metadata['name'],labels['modmenu.nameTranslation.diversityhunter'])
+                            self.assertTrue(labels['modmenu.descriptionTranslation.diversityhunter'])
                         self.assertEqual(json.loads(jar.read('fabric.mod.json'))['depends']['minecraft'],'='+version)
                     else:
                         info = 'META-INF/'+('neoforge.' if loader=='neoforge' else '')+'mods.toml'
@@ -100,14 +208,30 @@ if __name__ == '__main__':
     target.mkdir(parents=True,exist_ok=True)
     subprocess.run([javabin/'javac','-encoding','UTF-8','-d',target,ROOT/'src/dhg/Rules.java',
                     ROOT/'src/dhg/Brand.java',ROOT/'src/dhg/Match.java',ROOT/'tests/MatchTest.java',
-                    ROOT/'src/dhg/TrackingFrame.java',ROOT/'tests/TrackingFrameTest.java',
+                    ROOT/'src/dhg/RestartTimer.java',ROOT/'tests/RestartTimerTest.java',
+                    ROOT/'src/dhg/CrouchTimer.java',ROOT/'src/dhg/TrackingFrame.java',ROOT/'tests/TrackingFrameTest.java',
                     ROOT/'src/dhg/client/HudLayout.java',ROOT/'tests/HudLayoutTest.java',
                     ROOT/'src/dhg/client/GearPresets.java',ROOT/'tests/GearPresetsTest.java'],check=True)
     subprocess.run([javabin/'java','-cp',target,'dhg.client.HudLayoutTest'],check=True)
     subprocess.run([javabin/'java','-cp',target,'dhg.client.GearPresetsTest'],check=True)
     subprocess.run([javabin/'java','-cp',target,'dhg.MatchTest'],check=True)
+    subprocess.run([javabin/'java','-cp',target,'dhg.RestartTimerTest'],check=True)
     subprocess.run([javabin/'java','-cp',target,'dhg.TrackingFrameTest'],check=True)
-    api=Path(os.environ.get('DHG_CACHE',ROOT/'build/cache'))/'voicechat-api.jar'
+    cache=Path(os.environ.get('DHG_CACHE',ROOT/'build/cache'))
+    gson=os.environ.get('POLARIS_GSON') or next(cache.glob('*/lib/gson-*.jar'),None)
+    if not gson:raise FileNotFoundError('Run build.py first or set POLARIS_GSON to the Minecraft Gson jar')
+    config_cp=os.pathsep.join(map(str,[target,gson]))
+    subprocess.run([javabin/'javac','-proc:none','-encoding','UTF-8','-cp',config_cp,'-d',target,
+                    ROOT/'src/dhg/client/ClientConfig.java',ROOT/'src/dhg/client/HudStyle.java',
+                    ROOT/'tests/ClientConfigTest.java'],check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for case in ('fresh','migrate','restart','manual','future','bad','bad-group'):
+            folder=Path(tmp)/('migrate' if case=='restart' else case)
+            result=subprocess.run([javabin/'java','-cp',config_cp,'dhg.client.ClientConfigTest',folder,case],
+                                  stderr=subprocess.PIPE)
+            if result.returncode:raise AssertionError((case,result.stderr.decode(errors='replace')))
+    print('Client settings: 7 cases passed')
+    api=cache/'voicechat-api.jar'
     cp=os.pathsep.join(map(str,[target,api]))
     subprocess.run([javabin/'javac','-proc:none','-encoding','UTF-8','-cp',cp,'-d',target,
                     ROOT/'src/dhg/TeamVoice.java',ROOT/'src/dhg/voice/PolarisVoicePlugin.java',ROOT/'tests/VoiceTest.java'],check=True)

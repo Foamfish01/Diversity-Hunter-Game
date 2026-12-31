@@ -479,14 +479,14 @@ final class GearPicker {
             ui.round(159,172,18,"arrow","下一页",()->browse(1));
         }
         ui.text(saved.isEmpty()?"当前装备":"物品  "+used(previewItems),202,55,INK);
-        if(!saved.isEmpty())ui.quiet(321,46,68,pending.equals("remove")?"确认删除":"删除",this::deletePreset);
+        if(!saved.isEmpty())ui.secondary(321,46,68,pending.equals("remove")?"确认删除":"删除",this::deletePreset);
         String hint=preview(previewItems,71);
         ui.text("效果  "+used(previewEffects),202,136,INK);
         String info=preview(previewEffects,150);
         ui.text(ui.crop(info.isEmpty()?hint.isEmpty()?feedback:hint:info,375),16,199,DIM);
         ui.surface("searchbar",16,214,162,24);
         if(presetName.getValue().isEmpty() && !presetName.isFocused())ui.text("预设名称",25,222,DIM);
-        ui.quiet(184,213,95,pending.equals("replace")?"确认覆盖":"保存当前配置",this::storePreset);
+        ui.secondary(186,213,95,pending.equals("replace")?"确认覆盖":"保存当前配置",this::storePreset);
         if(valid && !saved.isEmpty())ui.action("载入预设",this::loadPreset);
     }
     void draw(){
@@ -495,7 +495,7 @@ final class GearPicker {
         ui.header(team+"装备",()->ui.route("返回大厅"));
         ui.segment(170,13,152,new String[]{"物品","效果"},effect?1:0,i->tab(i==1));
         library();tray();
-        ui.quiet(16,213,60,"我的预设",this::openPresets);
+        ui.secondary(16,213,72,"我的预设",this::openPresets);
         ui.action("保存配置",this::save);
     }
 }

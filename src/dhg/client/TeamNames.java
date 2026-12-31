@@ -3,10 +3,38 @@ package dhg.client;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.entity.player.Player;
+import dhg.Visibility;
+import java.util.*;
 
 /** Client colors also work for players who already belong to a world scoreboard team. */
 public final class TeamNames {
     private TeamNames(){}
+    private static Component lastFeed;
+    private static int lastDimension;
+    private static final Set<UUID> revealed=new HashSet<>();
+    public static boolean hidden(Player player){
+        var level=Minecraft.getInstance().level;
+        if(level==null || !Visibility.crouching(player))return Visibility.hidden(player,false);
+        var channel=level.getScoreboard().getPlayerTeam("dhg_bearings");
+        if(channel==null)return true;
+        var feed=channel.getPlayerPrefix();
+        int dim=level.dimension().toString().hashCode();
+        if(feed!=lastFeed || dim!=lastDimension){
+            lastFeed=feed;
+            lastDimension=dim;
+            revealed.clear();
+            String payload=feed.getString();
+            if(payload.length()<=131072 && payload.startsWith("1:"+dim+",") && payload.contains(",!")){
+                for(String entry:payload.split(",",2050)){
+                    if(entry.length()!=37 || entry.charAt(0)!='!')continue;
+                    try{revealed.add(UUID.fromString(entry.substring(1)));}
+                    catch(IllegalArgumentException ignored){}
+                }
+            }
+        }
+        return Visibility.hidden(player,revealed.contains(player.getUUID()));
+    }
     private static int role(PlayerTeam team){
         if(team==null)return 0;
         return switch(team.getName()){

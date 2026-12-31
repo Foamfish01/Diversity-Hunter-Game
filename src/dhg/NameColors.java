@@ -16,6 +16,9 @@ final class NameColors {
     private final PlayerTeam spectators=watchers(false),eliminated=watchers(true);
     // This team has no members. Its prefix carries a private, per-viewer bearing feed.
     private final PlayerTeam bearings=view.addPlayerTeam("dhg_bearings");
+    // No members. The open lobby can read progress without re-opening a dismissed dialog.
+    private final PlayerTeam readiness=view.addPlayerTeam("dhg_ready");
+    private String lastReady = "";
     private final Map<ServerGamePacketListenerImpl,String> lastFeed=new HashMap<>();
     private final Set<ServerGamePacketListenerImpl> viewers=new HashSet<>();
     private final Map<String,PlayerTeam> previous=new HashMap<>();
@@ -71,11 +74,22 @@ final class NameColors {
         });
         previous.clear();
         previous.putAll(next);
+        String progress = game.match.running() || game.restartPending() ? "" : game.readiness();
+        if (!progress.equals(lastReady)) {
+            lastReady = progress;
+            readiness.setPlayerPrefix(net.minecraft.network.chat.Component.literal(progress));
+            send(createAddOrModifyPacket(readiness, false));
+            if (!progress.isEmpty() && !game.match.countingDown()) {
+                var counts = net.minecraft.network.chat.Component.literal(progress.substring(0, progress.indexOf('\n'))).withColor(0x73F1D2);
+                for (var p : game.players()) p.sendSystemMessage(counts, true);
+            }
+        }
         for(var connection:current)if(viewers.add(connection)){
             connection.send(createAddOrModifyPacket(hunters,true));
             connection.send(createAddOrModifyPacket(runners,true));
             connection.send(createAddOrModifyPacket(spectators,true));
             connection.send(createAddOrModifyPacket(eliminated,true));
+            connection.send(createAddOrModifyPacket(readiness,true));
         }
         feed.refresh(game);
         for(var viewer:game.players()){

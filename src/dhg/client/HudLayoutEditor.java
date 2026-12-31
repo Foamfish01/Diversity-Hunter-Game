@@ -151,10 +151,10 @@ final class HudLayoutEditor {
         for(int k=0;k<labels.length;k++){
             int l=EDGES[k],r=EDGES[k+1],c=(l+r)/2;
             boolean selected=k==(badges?1:0);
-            if(k==8)ui.surface("ink",l+1,5,r-l-2,22);
-            else if(selected || hover==k)ui.surface(selected?"hot":"milk",l+1,5,r-l-2,22);
+            if(k==8 || selected)ui.surface("ink",l+2,5,r-l-4,22);
+            else ui.buttonFace(l+2,5,r-l-4,22,hover==k);
             if(k==2 || k==4)ui.icon(k==2?"minus":"plus",c-6,10,12);
-            else ui.center(labels[k],c,12,k==8?HudStyle.foreground():selected?DEEP:INK);
+            else ui.center(labels[k],c,12,k==8 || selected?HudStyle.foreground():INK);
         }
         ui.divider(114,9,14);ui.divider(207,9,14);
         pose.popMatrix();

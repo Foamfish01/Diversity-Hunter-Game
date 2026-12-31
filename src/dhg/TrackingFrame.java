@@ -5,7 +5,7 @@ import static dhg.Match.Team.*;
 
 /** One immutable view of a dimension. Never retain live players or connections between ticks. */
 final class TrackingFrame {
-    record Point(UUID id, String name, Match.Team team, double x, double y, double z, boolean visible) {
+    record Point(UUID id, String name, Match.Team team, double x, double y, double z, boolean visible, boolean revealed) {
         private String location() {
             return ",@" + id + ':' + (int)Math.floor(x) + ':' + (int)Math.floor(y) + ':' + (int)Math.floor(z);
         }
@@ -63,6 +63,8 @@ final class TrackingFrame {
                 long angle = Math.round(Math.toDegrees(Math.atan2(dx, -dz)) * 10);
                 feed.append(',').append(target.name).append(':').append(angle).append(':').append(Math.round(distance));
                 if (enemy) feed.append(locations[i]);
+                // Only authorized viewers may override local crouch filtering during this pulse.
+                if (live && target.revealed) feed.append(",!").append(target.id);
             }
             sights.put(viewer.id, new Sight(feed.toString(), nearest, nearby));
         }

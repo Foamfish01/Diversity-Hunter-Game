@@ -24,16 +24,72 @@ public class MatchTest {
         return m;
     }
     public static void main(String[] args) {
+        var pregame = lobby(DRAGON);
+        var online = Set.of(h, a, b);
+        pregame.join(b, WATCH);
+        rejected(() -> pregame.prepare(b));
+        rejected(() -> pregame.prepare(UUID.randomUUID()));
+        rejected(() -> pregame.beginCountdown(Set.of(h, b), true));
+        pregame.prepare(h);
+        rejected(() -> pregame.beginCountdown(online, false));
+        pregame.prepare(a);
+        pregame.toggle(a, HUNTER);
+        check(!pregame.ready(a));
+        pregame.toggle(a, RUNNER);
+        pregame.prepare(a);
+        pregame.beginCountdown(online, false);
+        rejected(() -> pregame.beginCountdown(online, true));
+        rejected(() -> pregame.toggle(h, WATCH));
+        check(pregame.countdownTick() == 5);
+        pregame.unprepare(a);
+        pregame.cancelCountdown();
+        check(!pregame.countingDown() && pregame.countdownTick() == -1);
+        rejected(() -> pregame.beginCountdown(online, false));
+        pregame.beginCountdown(online, true);
+        for (int tick=0; tick<100; tick++) {
+            check(pregame.countdownTick() == (tick % 20 == 0 ? 5 - tick/20 : -1));
+            check(!pregame.running() && pregame.seconds()==0 && pregame.death(a)==null);
+        }
+        check(pregame.countdownTick()==0 && !pregame.countingDown());
+        pregame.start(online);
+        check(pregame.running() && !pregame.ready(h) && !pregame.ready(a));
+        pregame.finish();
+        rejected(() -> pregame.beginCountdown(online, false));
+        pregame.rules(Rules.DEFAULT.withQuota("2"));
+        rejected(() -> pregame.beginCountdown(online, true));
+
         var channels = lobby(DRAGON);
         check(channels.channel(h)==HUNTER && channels.channel(a)==RUNNER && channels.channel(b)==null);
         channels.toggle(b,WATCH); check(channels.channel(b)==WATCH);
         channels.toggle(b,WATCH); check(channels.channel(b)==null);
         channels.toggle(b,HUNTER); check(channels.channel(b)==HUNTER);
         channels.toggle(b,RUNNER); check(channels.channel(b)==RUNNER);
+        check(!channels.canViewInventory(a,b));
+        channels.beginCountdown(Set.of(a,b,h),true);
+        check(!channels.canViewTeammates(a));
+        channels.cancelCountdown();
         channels.start(Set.of(a,b,h));
+        check(channels.canViewInventory(a,b) && channels.canViewInventory(b,a));
+        check(!channels.canViewInventory(a,a) && !channels.canViewInventory(a,h));
+        check(!channels.canViewInventory(h,a) && !channels.canViewInventory(UUID.randomUUID(),a));
+        check(!channels.canViewInventory(a,UUID.randomUUID()));
         check(channels.channel(UUID.randomUUID())==WATCH);
         check(channels.death(a)==null && channels.channel(a)==WATCH && channels.channel(b)==RUNNER);
+        check(!channels.canViewInventory(a,b) && !channels.canViewInventory(b,a));
         channels.finish(); check(channels.channel(a)==RUNNER);
+        check(!channels.canViewTeammates(b) && !channels.canViewInventory(a,b));
+        var squad = lobby(DRAGON);
+        var observer = UUID.randomUUID();
+        squad.join(b,HUNTER);
+        squad.join(observer,WATCH);
+        check(!squad.canViewInventory(h,b));
+        squad.start(Set.of(h,a,b,observer));
+        check(squad.canViewInventory(h,b) && squad.canViewInventory(b,h));
+        check(!squad.canViewInventory(h,h) && !squad.canViewInventory(h,a) && !squad.canViewInventory(a,h));
+        check(!squad.canViewInventory(observer,h) && !squad.canViewInventory(h,observer));
+        check(!squad.canViewInventory(observer,UUID.randomUUID()));
+        squad.finish();
+        check(!squad.canViewTeammates(h));
         var crowd=new Match();
         var playersInChat=new ArrayList<UUID>();
         for(int i=0;i<100;i++){

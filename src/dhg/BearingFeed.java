@@ -16,7 +16,7 @@ final class BearingFeed {
             if (role == WATCH || !player.isAlive() || player.isSpectator()) continue;
             rosters.computeIfAbsent(player.level(), k -> new ArrayList<>()).add(new TrackingFrame.Point(
                 player.getUUID(), player.getScoreboardName(), role, player.getX(), player.getY(), player.getZ(),
-                !Visibility.hidden(player)));
+                !game.hidden(player), game.crouch.revealed(player.getUUID())));
         }
         frames.keySet().retainAll(rosters.keySet());
         rosters.forEach((level, roster) -> frames.put(level, TrackingFrame.capture(

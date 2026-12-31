@@ -21,6 +21,9 @@ import org.spongepowered.asm.mixin.injection.callback.*;
 abstract class ServerHooks {
     @Inject(method="tickServer", at=@At("TAIL"))
     private void dhg$tick(CallbackInfo ci) { Game.get((MinecraftServer)(Object)this).tick(); }
+    // Empty servers can return early after tickConnection(). Keep the match clock paused there.
+    @Inject(method="tickServer", at=@At("RETURN"))
+    private void dhg$restart(CallbackInfo ci) { Game.get((MinecraftServer)(Object)this).tickRestart(); }
     @Inject(method="stopServer", at=@At("HEAD"))
     private void dhg$stop(CallbackInfo ci) { Game.stop((MinecraftServer)(Object)this); }
 }
@@ -36,19 +39,21 @@ abstract class CommandHook {
     private void dhg$register(CallbackInfo ci) {
         var dispatcher = ((Commands)(Object)this).getDispatcher();
     // #end
+        var global=Commands.argument("message",net.minecraft.commands.arguments.MessageArgument.message())
+            .executes(ctx -> {
+                var sender=ctx.getSource().getPlayerOrException();
+                net.minecraft.commands.arguments.MessageArgument.resolveChatMessage(ctx,"message",
+                    message -> Game.broadcastAll(sender,message));
+                return 1;
+            });
+        for (String alias : java.util.List.of("g","all"))
+            if (dispatcher.getRoot().getChild(alias)==null) dispatcher.register(Commands.literal(alias).then(global));
         for (String root : java.util.List.of("polaris","dhg")) dispatcher.register(Commands.literal(root)
             .executes(ctx -> {
                 var p = ctx.getSource().getPlayerOrException();
                 Game.of(p).show(p, false);
                 return 1;
-            }).then(Commands.literal("all")
-                .then(Commands.argument("message",net.minecraft.commands.arguments.MessageArgument.message())
-                    .executes(ctx -> {
-                        var sender=ctx.getSource().getPlayerOrException();
-                        net.minecraft.commands.arguments.MessageArgument.resolveChatMessage(ctx,"message",
-                            message -> Game.broadcastAll(sender,message));
-                        return 1;
-                    })))
+            }).then(Commands.literal("all").then(global))
             .then(Commands.literal("hud").executes(ctx -> {
                 var p = ctx.getSource().getPlayerOrException();
                 Game.of(p).show(p, true);
@@ -60,6 +65,9 @@ abstract class CommandHook {
 // Restrict the final recipient list, after normal validation, filtering and server chat events.
 @Mixin(net.minecraft.server.players.PlayerList.class)
 abstract class TeamChatHook {
+    @Inject(method="remove", at=@At("HEAD"))
+    private void dhg$leave(ServerPlayer player, CallbackInfo ci) { Game.leave(player); }
+
     @Redirect(method="broadcastChatMessage(Lnet/minecraft/network/chat/PlayerChatMessage;Ljava/util/function/Predicate;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V",
         at=@At(value="INVOKE",target="Lnet/minecraft/server/level/ServerPlayer;sendChatMessage(Lnet/minecraft/network/chat/OutgoingChatMessage;ZLnet/minecraft/network/chat/ChatType$Bound;)V"))
     private void dhg$deliver(ServerPlayer recipient,net.minecraft.network.chat.OutgoingChatMessage outgoing,
