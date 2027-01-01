@@ -92,10 +92,10 @@ java -Xms384m -Xmx384m -XX:ActiveProcessorCount=4 -cp build/tests dhg.TrackingBe
 
 # 0.2.0-preview.4 客户端审阅
 
-- 26.1 Fabric Loader 0.19.5 和 Java 25 进入单人存档。装载 DHG、Fabric API、Sodium、Iris、Mouse Tweaks、Jade、Xaero 两张地图、Mod Menu、Lithium 和 FerriteCore。26.2 Fabric 另测有无 Xaero 两种环境。
+- 26.1 Fabric Loader 0.19.5 和 Java 25 进入单人存档。装载 Polaris Manhunt、Fabric API、Sodium、Iris、Mouse Tweaks、Jade、Xaero 两张地图、Mod Menu、Lithium 和 FerriteCore。26.2 Fabric 另测有无 Xaero 两种环境。
 - 用测试副本中的模拟队友和两位模拟对手验证两张地图。核对头像、打开全屏地图时的标记，以及撤销授权数据、切换联动开关后的结果。观察到地图目标数从 2 降至 0，重新启用后回到 2。未实际连接多人服务器或下载远程玩家皮肤。
 - 试用罗盘的 60%、100%、160% 以及中间缩放，检查浅色、深色、简约样式和小地图避让。核对 26.1、26.2、26.3 和 26.4.1 Fabric 对应的 Xaero 追踪器接口。未实机启动 Forge、NeoForge 及其他游戏版本。
-- 三个加载器的 21 个包通过结构检查，比赛逻辑 1301 项断言、预设与换图脚本测试通过。整合包逐一校验 10 个第三方文件的哈希，另核对本地 DHG 和 Jade 配置。
+- 三个加载器的 21 个包通过结构检查，比赛逻辑 1301 项断言、预设与换图脚本测试通过。整合包逐一校验 10 个第三方文件的哈希，另核对本地 Polaris Manhunt 和 Jade 配置。
 
 # 0.2.0-preview.3 客户端审阅
 
@@ -109,7 +109,7 @@ java -Xms384m -Xmx384m -XX:ActiveProcessorCount=4 -cp build/tests dhg.TrackingBe
 
 # 0.2.0-preview.2 客户端审阅
 
-本轮在 26.2 Fabric 的隔离单人存档里实测，测试模组仅存在于副本。审阅实例只保留猎人游戏模组。
+本轮在 26.2 Fabric 的隔离单人存档里实测，测试模组仅存在于副本。审阅实例只保留 Polaris Manhunt。
 
 - 在 [960 × 720](hud-small.png)、[1536 × 936](hud.png)、[3120 × 1939](hud-wide.png) 下操作 HUD。检查液态与磨砂的浅色、深色组合和[简约模式](simple.png)。将独立缩放从 65% 调至 120%，返回目标页后成功保存先前选定的「进入下界、50%」。
 - 读取实际选中状态，检查猎人、逃生者和观战均可再次点击取消。检查客户端名牌文本颜色并截取原版 Tab 名单，包含[猎人红色](tab-hunter.png)和[逃生者蓝色](tab-runner.png)。单人测试未用第二位玩家观察头顶名牌。
@@ -118,7 +118,7 @@ java -Xms384m -Xmx384m -XX:ActiveProcessorCount=4 -cp build/tests dhg.TrackingBe
 
 # 0.2.0-preview.1 客户端审阅
 
-在 Windows 上用 Java 25、Minecraft 26.2 和 Fabric Loader 0.19.5 进入单人世界。审阅实例只有猎人游戏模组。界面测试在独立副本中运行，使用临时测试模组触发 H 键与鼠标事件、记录游戏音效事件并保存游戏截图。
+在 Windows 上用 Java 25、Minecraft 26.2 和 Fabric Loader 0.19.5 进入单人世界。审阅实例只安装了 Polaris Manhunt。界面测试在独立副本中运行，使用临时测试模组触发 H 键与鼠标事件、记录游戏音效事件并保存游戏截图。
 
 - 在 960 × 720、1536 × 936 和 3120 × 1939 窗口中检查排版。
 - 复核阵营选择、拖出控件取消、规则分栏、数值输入、长按加减和名单。3K 画面连续截图时图片编码会延迟游戏绘制。关闭截图并将模拟点击与画面刷新同步后，39 次点击全部命中，面板正常关闭。

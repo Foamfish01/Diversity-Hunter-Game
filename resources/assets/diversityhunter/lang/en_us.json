@@ -1,5 +1,5 @@
 {
   "modmenu.nameTranslation.diversityhunter": "Polaris Manhunt",
-  "modmenu.summaryTranslation.diversityhunter": "Team manhunt with customizable objectives and tracking.",
-  "modmenu.descriptionTranslation.diversityhunter": "Press H to join a team, ready up or preview your kit.\n\nOpen settings to adjust menu scale, colors and compass layout."
+  "modmenu.summaryTranslation.diversityhunter": "A highly customizable Minecraft manhunt. Press H to open the lobby.",
+  "modmenu.descriptionTranslation.diversityhunter": "One runner in the Nether or half the team in the End? Admins can set a goal and the number or percentage of runners who must reach it. They can also customize each team’s kits, effects and lives, and decide who can track opponents.\n\nPress H to pick a team, ready up or check on teammates. Open settings to change the menu scale, colors and compass layout."
 }

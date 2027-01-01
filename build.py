@@ -13,7 +13,8 @@ ID = 'diversityhunter'
 NAME = 'Polaris Manhunt'
 ARTIFACT = NAME.replace(' ', '')
 ICON = 'assets/diversityhunter/textures/polaris.png'
-DESCRIPTION = '高度可自定义的猎人游戏。自由设定胜利条件、阵营装备、效果和追踪规则。'
+REPOSITORY_URL = 'https://github.com/Foamfish01/Polaris-Manhunt'
+DESCRIPTION = '高度客制化的猎人游戏模组。按人数或比例设定胜利目标，为猎人和逃生者分别配置装备、效果和生命数，自由调整追踪规则。'
 MIXINS = 'diversityhunter.mixins.json'
 JAVAC = Path(os.environ['JAVA_HOME'])/'bin/javac' if os.environ.get('JAVA_HOME') else 'javac'
 
@@ -23,7 +24,7 @@ def fetch(info, path):
         return path
     print("Fetching", info["url"], flush=True)
     request = Request(info["url"], headers={
-        "User-Agent": f"{ARTIFACT}/{VERSION} (+https://github.com/Foamfish01/Diversity-Hunter-Game)"
+        "User-Agent": f"{ARTIFACT}/{VERSION} (+{REPOSITORY_URL})"
     })
     for attempt in range(3):
         try:
@@ -79,15 +80,15 @@ def manifest(loader, version):
             'authors':['Foamfish01'],'environment':'*','mixins':[MIXINS],
             'icon':ICON,
             'entrypoints':{'voicechat':['dhg.voice.PolarisVoicePlugin'],'modmenu':['dhg.client.ModMenuIntegration']},
-            'contact':{'homepage':'https://github.com/Foamfish01/Diversity-Hunter-Game',
-                       'sources':'https://github.com/Foamfish01/Diversity-Hunter-Game',
-                       'issues':'https://github.com/Foamfish01/Diversity-Hunter-Game/issues'},
+            'contact':{'homepage':REPOSITORY_URL,'sources':REPOSITORY_URL,'issues':REPOSITORY_URL+'/issues'},
             'suggests':{'voicechat':'2.6.x','modmenu':'*'},
             'depends':{'minecraft':'='+version,'fabricloader':'>=0.18.4','java':'>=25'}},indent=2)
     else:
         neo = loader=='neoforge'
         toml = 'modLoader="javafml"\nloaderVersion="[1,)"\nlicense="All Rights Reserved"\n'
+        toml += f'issueTrackerURL="{REPOSITORY_URL}/issues"\n'
         toml += f'[[mods]]\nmodId="{ID}"\nversion="{VERSION}"\ndisplayName="{NAME}"\nauthors="Foamfish01"\n'
+        toml += f'displayURL="{REPOSITORY_URL}"\n'
         toml += f'logoFile="{ICON}"\nlogoBlur=false\ndescription="{DESCRIPTION}"\n'
         if not neo: toml += 'displayTest="IGNORE_ALL_VERSION"\n'
         else: toml += f'[[mixins]]\nconfig="{MIXINS}"\n'

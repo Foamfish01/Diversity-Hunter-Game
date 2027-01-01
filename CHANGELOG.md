@@ -1,4 +1,9 @@
-# 更新记录
+# Polaris Manhunt 更新记录
+
+## 未发布
+
+- 统一项目主页、专用服指南和中英文 Mod Menu 中的 Polaris Manhunt 名称。新增三种玩法的配置示例。
+- Fabric、Forge 和 NeoForge 的模组详情均提供项目主页和问题反馈链接。模组 ID、指令和原有配置路径保持不变。
 
 ## 0.2.0-preview.7-voice.1+team.3
 

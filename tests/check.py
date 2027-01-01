@@ -150,6 +150,7 @@ class WorldResetTests(unittest.TestCase):
 
 class Packages(unittest.TestCase):
     def test_distributions(self):
+        repo = 'https://github.com/Foamfish01/Polaris-Manhunt'
         for version in json.loads((ROOT/'versions.json').read_bytes())['versions']:
             for loader in ('fabric','forge','neoforge'):
                 files = list(Path(os.environ.get('POLARIS_TEST_DIST',ROOT/'dist')).glob(f'*-mc{version}-{loader}.jar'))
@@ -173,6 +174,9 @@ class Packages(unittest.TestCase):
                         self.assertEqual(metadata['entrypoints']['voicechat'],['dhg.voice.PolarisVoicePlugin'])
                         self.assertNotIn('voicechat',metadata['depends'])
                         self.assertEqual(metadata['name'],'Polaris Manhunt')
+                        self.assertEqual(metadata['contact']['homepage'],repo)
+                        self.assertEqual(metadata['contact']['sources'],repo)
+                        self.assertEqual(metadata['contact']['issues'],repo+'/issues')
                         self.assertEqual(metadata['id'],'diversityhunter')
                         icon=metadata['icon']
                         description=metadata['description']
@@ -180,7 +184,9 @@ class Packages(unittest.TestCase):
                         self.assertNotIn('modmenu',metadata['depends'])
                         for lang in ('zh_cn','en_us'):
                             labels=json.loads(jar.read(f'assets/diversityhunter/lang/{lang}.json'))
-                            self.assertIn(metadata['name'],labels['modmenu.nameTranslation.diversityhunter'])
+                            self.assertEqual(labels['modmenu.nameTranslation.diversityhunter'],metadata['name'])
+                            summary=labels['modmenu.summaryTranslation.diversityhunter']
+                            self.assertIn('高度客制化' if lang=='zh_cn' else 'highly customizable',summary)
                             self.assertTrue(labels['modmenu.descriptionTranslation.diversityhunter'])
                         self.assertEqual(json.loads(jar.read('fabric.mod.json'))['depends']['minecraft'],'='+version)
                     else:
@@ -191,12 +197,14 @@ class Packages(unittest.TestCase):
                         self.assertEqual(voice['type'] if loader=='neoforge' else voice['mandatory'],
                                          'optional' if loader=='neoforge' else False)
                         self.assertEqual(mod['displayName'],'Polaris Manhunt')
+                        self.assertEqual(mod['displayURL'],repo)
+                        self.assertEqual(data['issueTrackerURL'],repo+'/issues')
                         self.assertEqual(mod['modId'],'diversityhunter')
                         icon=mod['logoFile']
                         description=mod['description']
                         self.assertEqual(data['dependencies']['diversityhunter'][0]['versionRange'],'['+version+']')
                         self.assertIn('dhg/entry/'+('Forge' if loader=='forge' else 'NeoForge')+'Entry.class',jar.namelist())
-                    self.assertIn('高度可自定义的猎人游戏',description)
+                    self.assertIn('高度客制化的猎人游戏',description)
                     self.assertEqual(icon,'assets/diversityhunter/textures/polaris.png')
                     self.assertEqual(jar.read(icon),(ROOT/'resources'/icon).read_bytes())
                     self.assertFalse(any(n.startswith('net/minecraft/') for n in jar.namelist()))

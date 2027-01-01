@@ -2,8 +2,8 @@
 
 ## 升级到 Preview 7 语音版
 
-1. 在没有进行中对局时正常停服。备份世界、`config` 文件夹和原来的猎人游戏 JAR。
-2. 将原来的 Diversity Hunter Game 或 Polaris Manhunt JAR 移出 `mods`。复制一个匹配游戏版本和加载器的新包。两者沿用同一个模组 ID。若文件名与之前的本地预览包相同，也需要替换文件。
+1. 在没有进行中对局时正常停服。备份世界、`config` 文件夹和旧版 Polaris Manhunt JAR。
+2. 从 `mods` 移出旧版 JAR，再放入与游戏版本和加载器匹配的 Polaris Manhunt 新包。各版本共用同一模组 ID，只能保留一份。即使文件名相同也要替换。
 3. 要启用队内语音，在服务器与客户端同时安装兼容的 Simple Voice Chat，保留 `enable_groups=true`，按[语音服配置](https://modrepo.de/minecraft/voicechat/wiki/server_setup)开放 UDP 端口。只用队内文字和原版对话框时可省略语音模组。
 4. 启动后用 `/polaris` 确认规则、队伍和物资。需要回退时停服并换回备份的 JAR 和配置。常规升级保留世界、登录验证、管理员列表与端口。
 
@@ -40,7 +40,7 @@ python arena.py --reset-world -- java -Xmx4G -jar server.jar nogui
 
 ### 保留现有地图
 
-1. 备份现有世界和配置，正常停服。将原来的猎人游戏 JAR 移出 `mods`，换成与游戏版本和加载器匹配的新版。把新版 `arena.py` 放在服务端根目录。
+1. 备份现有世界和配置，正常停服。将旧版 Polaris Manhunt JAR 移出 `mods`，换成与游戏版本和加载器匹配的新版。把新版 `arena.py` 放在服务端根目录。
 2. 在原 Java 启动命令前加上 `python arena.py --keep-world --`。保留原来的内存参数、启动文件名、种子和地图设置。例如服务器原来使用 `server.jar` 时可运行下方命令。
 
 ```sh

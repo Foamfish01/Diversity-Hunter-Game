@@ -224,7 +224,7 @@ def main(command: list[str], *, keep_world: bool = False, reset: bool = False) -
     if not command or (keep_world and reset) or (not keep_world and any(a.split("=")[0] in {"--world", "--universe", "--gameDir"} for a in command)):
         raise SystemExit("Usage: python arena.py [--reset-world | --keep-world] -- java -Xmx4G -jar server.jar nogui")
     if any(key in os.environ for key in ("DHG_ARENA_TOKEN", "DHG_KEEP_WORLD_TOKEN", "DHG_RESET_WORLD_TOKEN")):
-        raise SystemExit("Do not nest Polaris supervisors")
+        raise SystemExit("Do not nest Polaris Manhunt supervisors")
     root = Path.cwd().resolve()
     if root == root.parent:
         raise SystemExit("Use a dedicated server directory")
